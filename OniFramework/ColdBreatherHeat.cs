@@ -14,13 +14,8 @@ namespace OniFramework
 	/// WHAT VANILLA DOES. <c>ColdBreather</c> is a plant, not a building. An
 	/// <c>ElementConsumer</c> (<c>AllGas</c>, 2 kg capacity, 1 kg/s once replanted) draws the
 	/// surrounding atmosphere into its <c>Storage</c> at whatever temperature it was, and once a
-	/// second <c>ColdBreather.Exhale</c> emits one stored species back to the world:
-	///
-	/// <code>
-	/// float temperature = Mathf.Max(component.Element.lowTemp + 5f,
-	///                               component.Temperature + deltaEmitTemperature);   // -5 K
-	/// SimMessages.EmitMass(gameCell, idx, component.Mass, temperature, ...);
-	/// </code>
+	/// second <c>ColdBreather.Exhale</c> emits one stored species back to the world, 5 K colder than
+	/// it went in (never below 5 K above the element's low transition temperature).
 	///
 	/// <c>ProduceEnergy</c> is never called anywhere in the file and the plant's own temperature
 	/// is left untouched. So <c>mass * specificHeatCapacity * (T_in - T_out)</c> is deleted every

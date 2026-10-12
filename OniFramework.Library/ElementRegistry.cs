@@ -206,6 +206,69 @@ namespace OniFramework
 		}
 
 		/// <summary>
+		/// A new SOLID that exists as DEBRIS -- dropped chunks, stored items, things a building
+		/// consumes -- and never as a world tile. The unlisted fields take vanilla's own solid
+		/// values (<c>StreamingAssets/elements/solid.yaml</c>): the 1/1/1 surface-area multipliers,
+		/// <c>defaultMass: 600</c>, <c>maxMass: 4000</c>.
+		///
+		/// WHY DEBRIS ONLY. A solid tile is drawn from the world's terrain atlas
+		/// (<c>renderedByWorld</c>), and a registered element has no entry in it; nothing here can
+		/// make one. A solid that never becomes a tile never needs one, so the caller must pick
+		/// transitions that keep it that way -- no liquid that freezes into it, and a melt target
+		/// that is not itself. Chunks borrow a vanilla solid's art (<see cref="SetArtDonor"/>; Sand
+		/// if none is named).
+		/// </summary>
+		/// <param name="meltsTo">The element above <paramref name="meltingPointK"/>.</param>
+		public static bool RegisterSolid(string elementId, string localizationID,
+			float specificHeatCapacity, float thermalConductivity, float molarMass,
+			string meltsTo, float meltingPointK, float hardness = 2f, float strength = 0.5f,
+			string materialCategory = "ConsumableOre", float defaultTemperatureK = 300f,
+			float lightAbsorptionFactor = 1f, float radiationAbsorptionFactor = 0.5f)
+		{
+			return Register(new ElementEntry
+			{
+				elementId = elementId,
+				localizationID = localizationID,
+				dlcId = "",
+				state = Element.State.Solid,
+				specificHeatCapacity = specificHeatCapacity,
+				thermalConductivity = thermalConductivity,
+				molarMass = molarMass,
+				solidSurfaceAreaMultiplier = 1f,
+				liquidSurfaceAreaMultiplier = 1f,
+				gasSurfaceAreaMultiplier = 1f,
+				strength = strength,
+				hardness = (byte)Mathf.Clamp(hardness, 0f, 255f),
+				highTemp = meltingPointK,
+				highTempTransitionTarget = meltsTo,
+				defaultTemperature = defaultTemperatureK,
+				defaultMass = 600f,
+				maxMass = 4000f,
+				lightAbsorptionFactor = lightAbsorptionFactor,
+				radiationAbsorptionFactor = radiationAbsorptionFactor,
+				radiationPer1000Mass = 0f,
+				materialCategory = materialCategory,
+				isDisabled = false
+			});
+		}
+
+		private static readonly Dictionary<string, SimHashes> ArtDonors =
+			new Dictionary<string, SimHashes>();
+
+		/// <summary>
+		/// The vanilla element whose chunk art <paramref name="elementId"/> borrows, instead of the
+		/// phase default (Oxygen, Water, Sand). Only the anim and material are borrowed; the
+		/// element keeps its own colour. Call any time before the world loads.
+		/// </summary>
+		public static void SetArtDonor(string elementId, SimHashes donor)
+		{
+			if (!string.IsNullOrEmpty(elementId))
+			{
+				ArtDonors[elementId] = donor;
+			}
+		}
+
+		/// <summary>
 		/// Adds the name and description strings an element's <c>localizationID</c> points at.
 		///
 		/// `ElementLoader.Load` calls `Strings.Get` on that key while building the table, and
@@ -315,7 +378,14 @@ namespace OniFramework
 					continue;
 				}
 
-				Element donor = FindArtDonor(element);
+				SimHashes named;
+				Element donor = ArtDonors.TryGetValue(id, out named)
+					? ElementLoader.FindElementByHash(named)
+					: null;
+				if (donor == null || donor.substance == null || donor.substance.anim == null)
+				{
+					donor = FindArtDonor(element);
+				}
 				if (donor == null || donor.substance == null || donor.substance.anim == null)
 				{
 					continue;

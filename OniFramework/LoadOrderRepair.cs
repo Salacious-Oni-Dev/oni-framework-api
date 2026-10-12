@@ -21,10 +21,14 @@ namespace OniFramework
 		{
 			// First, before anything here can call into SimDLL and so make the game load its own.
 			SimDllDelivery.Run(harmony, mod.ContentPath);
+			// The sim-free half this assembly is built on (OniFramework.Library).
+			LibraryVersion.Require(1, 1, "OniFramework");
 			base.OnLoad(harmony);
 			// The framework decides which simulation library runs, so it says which one did.
 			BuildStamp.Install(harmony);
 			LoadOrderRepair.Check(harmony, mod);
+			// A vanilla fix for every emptier: one that spawns full starts emptying.
+			EmptierSpawnNudge.Install(harmony);
 			// Does nothing unless the player has put a sim-tunables.json beside the framework.
 			SimTunablesConfig.Load(harmony, mod.ContentPath);
 		}

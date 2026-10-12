@@ -9,3 +9,4 @@ obj/
 # build.sh if it is missing, so a plain `dotnet build` cannot silently produce an unstamped
 # assembly.
 OniFramework/Version.generated.cs
+OniFramework.Library/Version.generated.cs

@@ -13,18 +13,14 @@ namespace OniFramework
 	/// project's probes can compute a closed-form expectation BEFORE they look at the live
 	/// machine -- which is the only shape of test that can fail honestly.
 	///
-	/// PORTED FROM, not invented: Stationeers' Stirling engine. Its tick reduces to one line:
+	/// PORTED FROM, not invented: Stationeers' Stirling engine. Each tick it does two things. It
+	/// makes power equal to the energy gap between its hot and cold sides, scaled by three
+	/// efficiencies (the working gas, the machine's environment, and the pressure difference across
+	/// it) and capped at the engine's maximum power. Then it removes exactly that much energy from
+	/// the hot-side gas.
 	///
-	/// <code>
-	/// EnergyAsPower = Min(MaxPower, |E_hot - E_cold|
-	///                   * _workingGasEfficiency
-	///                   * _machineEnvironmentEfficiency
-	///                   * MachinePressureDifferentialEfficiency);
-	/// _hotSideAtmosphere.GasMixture.RemoveEnergy(EnergyAsPower);
-	/// </code>
-	///
-	/// THE SECOND LINE IS AS LOAD-BEARING AS THE FIRST, and it is why this class was ported at all.
-	/// Exactly the energy that left as electricity is removed from the working fluid -- one call,
+	/// THE SECOND STEP IS AS LOAD-BEARING AS THE FIRST, and it is why this class was ported at all.
+	/// Exactly the energy that left as electricity is removed from the working fluid -- one removal,
 	/// for that amount, and nothing else is deleted. Every joule the engine did NOT convert is
 	/// still in the gas and leaves again through the exchangers: no heat is deleted.
 	///

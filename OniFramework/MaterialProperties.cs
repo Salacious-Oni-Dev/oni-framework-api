@@ -341,6 +341,30 @@ namespace OniFramework
 		/// NITROGEN IS NOT SEEDED HERE BECAUSE ONI HAS NO NITROGEN: there is no
 		/// <c>SimHashes.Nitrogen</c>. A mod that adds the element registers its family itself.
 		/// </summary>
+		// THE WATER FAMILY'S VAPOUR CURVE, A * T^B kPa, REFIT. Stationeers'
+		// own pair (A = 3.8782059839e-19, B = 7.90030107708) boils water
+		// at 384.01 K under 101.325 kPa, against Klei's 372.5 K and the real 373.15 K, and with
+		// Mod 1 pushing it the native BoilingAllowed gate (sim/physics.h) made every world Water
+		// cell at 1 atm boil there. A power law cannot pass through both the real boiling point
+		// and the real critical point (647.1 K at 22.06 MPa), so the refit keeps Stationeers'
+		// critical anchor -- its curve at its own 6 MPa, 643.714 K, exactly -- and replaces only
+		// the boiling anchor: B = ln(6000 / 101.325) / ln(643.714 / 373.15), A = 101.325 / 373.15^B.
+		//
+		// DIVERGENCE REGISTER
+		//   Stationeers' Water A/B                    refit through 373.15 K    PREFERENCE
+		//   critical point 643.714 K at 6 MPa          kept                      MATCH
+		//   A * T^B form (Stationeers' evaporation pressure) kept                MATCH
+		//
+		// WHAT IT MOVES, measured from the two pairs. Boiling at 1 atm 384.01 -> 373.15 K (so a
+		// cell boils at Klei's 372.5 K again, the max of the two). Saturation pressure RISES at
+		// low temperature: 273.15 K 6.87 -> 9.81 kPa, 298.15 K 13.72 -> 18.90 kPa (real 0.61
+		// and 3.17: Stationeers' fit was already 4-11x high there, and stays a fit for a liquid
+		// range, not a humidity model). The 6.3 kPa floor's temperature drops 270.17 -> 257.46 K,
+		// unread wherever Klei's element table has a freezing point. DirtyWater shares the pair
+		// (below): its cells still boil at Klei's 392.5 K, the higher of the two.
+		private const double WaterCurveA = 5.70284100426e-18;
+		private const double WaterCurveB = 7.48464141293;
+
 		private static void SeedStationeersDefaults()
 		{
 			// Water family. The one substance with a hardcoded freezing point (Stationeers'
@@ -350,8 +374,8 @@ namespace OniFramework
 				new MaterialProperties(
 					molecularMassGPerMol: 18.01528f,
 					latentHeatOfVaporizationJPerMol: 40651f,   // NIST: 2256.5 kJ/kg at 373.12 K
-					evaporationCoefficientA: 3.8782059839e-19,
-					evaporationCoefficientB: 7.90030107708,
+					evaporationCoefficientA: WaterCurveA,
+					evaporationCoefficientB: WaterCurveB,
 					minLiquidPressurePa: 6300f,
 					criticalPointPressurePa: 6000000f,
 					heatCapacityRatio: 1.333333f,
@@ -388,8 +412,8 @@ namespace OniFramework
 				new MaterialProperties(
 					molecularMassGPerMol: 20f,
 					latentHeatOfVaporizationJPerMol: 45130f,   // water's 2256.5 kJ/kg PER KG, at M = 20
-					evaporationCoefficientA: 3.8782059839e-19,
-					evaporationCoefficientB: 7.90030107708,
+					evaporationCoefficientA: WaterCurveA,
+					evaporationCoefficientB: WaterCurveB,
 					minLiquidPressurePa: 6300f,
 					criticalPointPressurePa: 6000000f,
 					heatCapacityRatio: 1.333333f,
@@ -1274,6 +1298,44 @@ namespace OniFramework
 				return true;
 			}
 			temperatureK = (float)Math.Min(Math.Max(rawK, freezingK), criticalK);
+			return true;
+		}
+
+		/// <summary>
+		/// The saturation pressure (Pa) at <paramref name="temperatureK"/>, CLAMPED both ways --
+		/// Stationeers' clamped evaporation pressure, the forward twin of
+		/// <see cref="TryGetEvaporationTemperatureClampedK"/>. The temperature is clamped to
+		/// [freezing, critical] first (Stationeers' <c>FreezingTemperature</c>,
+		/// <c>MaxLiquidTemperature</c>), and the curve's answer then to
+		/// [<see cref="MaterialProperties.MinLiquidPressurePa"/>,
+		/// <see cref="MaterialProperties.CriticalPointPressurePa"/>] (its <c>MinLiquidPressure</c>,
+		/// <c>MinimumLiquidPressureAtMaxTemperature</c>).
+		///
+		/// This is the pressure Stationeers' liquid phase change boils TOWARDS. Its
+		/// <c>maxQuantity</c> is the gas it takes to raise the gas space from its present pressure
+		/// to this one, <c>IdealGas.Quantity(this - pressure, volume, T)</c>, so a liquid stops
+		/// boiling once the space above it is saturated. A liquid conduit run uses it for exactly
+		/// that cap (<see cref="PipeMatterFacade.TickNetworkPhaseChange"/>).
+		///
+		/// Returns false for an unregistered substance or one without a curve, the same contract
+		/// as the unclamped <see cref="TryGetSaturationPressurePa"/>.
+		/// </summary>
+		public static bool TryGetSaturationPressureClampedPa(SimHashes id, float temperatureK,
+			out float pressurePa)
+		{
+			pressurePa = 0f;
+			if (!Entries.TryGetValue(id, out MaterialProperties p) ||
+				!TryGetFreezingTemperatureK(id, out float freezingK) ||
+				!TryGetCriticalTemperatureK(id, out float criticalK))
+			{
+				return false;
+			}
+			float clampedK = Math.Min(Math.Max(temperatureK, freezingK), criticalK);
+			if (!TryGetSaturationPressurePa(id, clampedK, out float rawPa))
+			{
+				return false;
+			}
+			pressurePa = Math.Min(Math.Max(rawPa, p.MinLiquidPressurePa), p.CriticalPointPressurePa);
 			return true;
 		}
 	}

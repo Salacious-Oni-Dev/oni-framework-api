@@ -218,7 +218,9 @@ namespace OniFramework
 			public double ColumnsBorrowed;
 			/// <summary>Liquid columns under genuine vacuum: no gas in the cap or beside or above it.</summary>
 			public double ColumnsVacuum;
-			/// <summary>Liquid columns capped by a solid, which never fizz.</summary>
+			/// <summary>Liquid columns capped by a solid. They never fizz, except with L2
+			/// hydrostatics' implicit solve on, where a column the hydrostatic pass
+			/// covered reads its real pressure; see <see cref="FizzConfined"/>.</summary>
 			public double ColumnsConfined;
 			/// <summary>Cells that fizzed under a gas cap.</summary>
 			public double FizzGas;
@@ -270,11 +272,18 @@ namespace OniFramework
 			/// into it; negative for gas colder than the liquid. 0 on a SimDLL that does
 			/// not report it.</summary>
 			public double SurfaceUptakeHeatKJ;
+			/// <summary>Cells under a solid that fizzed at their L2 confined pressure
+			/// (<see cref="SimTunable.HydroReferencePa"/> plus the solved top pressure plus their
+			/// head). 0 with hydrostatics off and on a SimDLL without the confined census.</summary>
+			public double FizzConfined;
+			/// <summary>Kilograms those cells released. 0 on a SimDLL without the confined census.</summary>
+			public double KgConfined;
 		}
 
-		// ext::kEffervescenceCensusFields. Older SimDLLs report 25 or 22, and the export copies
+		// ext::kEffervescenceCensusFields. Older SimDLLs report 28, 25 or 22, and the export copies
 		// min(capacity, fields), so a shorter census reads the same prefix.
-		private const int CensusFields = 28;
+		private const int CensusFields = 30;
+		private const int CensusFieldsNoConfined = 28;
 		private const int CensusFieldsNoUptake = 25;
 		private const int CensusFieldsMinimum = 22;
 
@@ -346,11 +355,16 @@ namespace OniFramework
 				census.SurfaceReleases = v[23];
 				census.SurfaceKg = v[24];
 			}
-			if (n >= CensusFields)
+			if (n >= CensusFieldsNoConfined)
 			{
 				census.SurfaceUptakes = v[25];
 				census.SurfaceUptakeKg = v[26];
 				census.SurfaceUptakeHeatKJ = v[27];
+			}
+			if (n >= CensusFields)
+			{
+				census.FizzConfined = v[28];
+				census.KgConfined = v[29];
 			}
 			return true;
 		}

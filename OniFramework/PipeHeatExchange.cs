@@ -7,14 +7,10 @@ namespace OniFramework
 	/// network without taking matter out of it.
 	///
 	/// WHAT IT PORTS. Stationeers' phase chambers (<c>StateChangeDevice</c>) carry a secondary pipe
-	/// connection, <c>InputNetwork2</c>, and every atmospheric tick do exactly this:
-	/// <code>
-	/// heat = AtmosphereHelper.GetConvectionHeat(InputNetwork2.Atmosphere, InternalAtmosphere,
-	///            45f * HeatExchangeRatio());          // 100 * area * (Ta - Tb), W
-	/// InputNetwork2.Atmosphere.GasMixture.TransferEnergyTo(ref InternalAtmosphere.GasMixture,
-	///            heat * TickSpeedSeconds);            // clamped to equilibrium
-	/// </code>
-	/// with <c>HeatExchangeRatio()</c> the product of both sides'
+	/// connection, <c>InputNetwork2</c>, and on every atmospheric tick they move heat between that pipe's
+	/// gas and the chamber's own: 100 W per unit area per kelvin of difference, over an area of 45
+	/// scaled by the heat-exchange ratio, applied for one tick and clamped so that neither side
+	/// passes equilibrium. The heat-exchange ratio is the product of both sides'
 	/// <c>max(clamp01(P / 1 atm), clamp01(LiquidVolumeRatio / 0.001))</c>. Energy moves; matter
 	/// does not. <c>DirectHeatExchanger</c>, <c>PassthroughHeatExchanger</c> and <c>HeatSink</c>
 	/// have the same shape, so this is the whole engine-wide convection primitive, not one building's.

@@ -6,7 +6,7 @@ namespace OniFramework
 {
 	/// <summary>
 	/// One of the SimDLL's live-tunable numbers. Read and set through <see cref="SimTunables"/>.
-	/// 132 rows, generated from the SimDLL's own table.
+	/// 151 rows, generated from the SimDLL's own table.
 	/// </summary>
 	public enum SimTunable
 	{
@@ -406,5 +406,62 @@ namespace OniFramework
 		/// <summary>1 = ModifyCellEnergy carries each cell's float-rounding remainder into its next payment (0).</summary>
 		/// <remarks>int; group Building; origin OURS.</remarks>
 		CellEnergyCarry = 131,
+		/// <summary>1 = incompressible liquid with depth pressure (StepHydrostatic); 0 = vanilla (0).</summary>
+		/// <remarks>int; group Liquid; origin OURS.</remarks>
+		HydrostaticsEnabled = 132,
+		/// <summary>Liquid face conductance, kg per Pa per second at the reference viscosity (0.4516).</summary>
+		/// <remarks>float; group Liquid; origin OURS.</remarks>
+		HydroConductance = 133,
+		/// <summary>Element viscosity the conductance is quoted at (125, water's): C scales by visc/ref.</summary>
+		/// <remarks>float; group Liquid; origin OURS.</remarks>
+		HydroViscosityReference = 134,
+		/// <summary>Share of the levelling mass one face may move per substep (1/3, Stationeers' 1/(n+1)).</summary>
+		/// <remarks>float; group Liquid; origin OURS.</remarks>
+		HydroLevelShare = 135,
+		/// <summary>A hydrostatic face transfer under this mass is dropped (0.001 kg).</summary>
+		/// <remarks>float; group Liquid; origin OURS.</remarks>
+		HydroMinFlowKg = 136,
+		/// <summary>0 = H1 explicit pair levelling; 1 = H2 implicit solve per connected body (1).</summary>
+		/// <remarks>int; group Liquid; origin OURS.</remarks>
+		HydroSolver = 137,
+		/// <summary>A body's solve stops when no segment's mass balance is off by more than this (0.001 kg).</summary>
+		/// <remarks>float; group Liquid; origin OURS.</remarks>
+		HydroSolveTolKg = 138,
+		/// <summary>Conjugate-gradient iterations one body's solve may take per substep (200).</summary>
+		/// <remarks>int; group Liquid; origin OURS.</remarks>
+		HydroSolveMaxIters = 139,
+		/// <summary>Bulk modulus of a sealed liquid body, Pa (2.2e9, water's).</summary>
+		/// <remarks>float; group Liquid; origin PHYS.</remarks>
+		HydroBulkModulus = 140,
+		/// <summary>Reference pressure for the siphon floor and confined effervescence, Pa (101325).</summary>
+		/// <remarks>float; group Liquid; origin PHYS.</remarks>
+		HydroReferencePa = 141,
+		/// <summary>1 = cap each implicit face transfer at the element's viscosity, as Klei does (0).</summary>
+		/// <remarks>int; group Liquid; origin OURS.</remarks>
+		HydroFaceCap = 142,
+		/// <summary>1 = mixture species condense into falling liquid by partial pressure (1).</summary>
+		/// <remarks>int; group Mixture; origin OURS.</remarks>
+		MixtureCondensation = 143,
+		/// <summary>A condensation under this mass is held in the gas until it grows past it (0.01 kg).</summary>
+		/// <remarks>float; group Mixture; origin OURS.</remarks>
+		MixtureDropMinKg = 144,
+		/// <summary>1 = gas flow driven by ideal-gas pressure (m T) instead of mass; 0 = Klei (0).</summary>
+		/// <remarks>int; group Gas; origin OURS.</remarks>
+		GasThermalModel = 145,
+		/// <summary>1 = a promoted room conducts with its walls and its pond; 0 = refused, as older versions did (1).</summary>
+		/// <remarks>int; group Mixture; origin OURS.</remarks>
+		MixtureConduction = 146,
+		/// <summary>Stir rate constant k between interior room pairs, per second; 0 = off (0.33).</summary>
+		/// <remarks>float; group Mixture; origin OURS.</remarks>
+		RoomStirRate = 147,
+		/// <summary>A pair this close in temperature (K), moving no species over MinTransferMass, rests (0.01).</summary>
+		/// <remarks>float; group Mixture; origin OURS.</remarks>
+		RoomStirMinDeltaK = 148,
+		/// <summary>A pair whose pressure ratio exceeds this is flow, left to MixPair (1.2).</summary>
+		/// <remarks>float; group Mixture; origin STN.</remarks>
+		RoomStirMaxPressureRatio = 149,
+		/// <summary>1 = a liquid cell handed over as a falling particle keeps the inflow it took this sweep (1).</summary>
+		/// <remarks>int; group Liquid; origin OURS.</remarks>
+		FlowKeepInflow = 150,
 	}
 }

@@ -450,11 +450,10 @@ namespace OniFramework
 		///
 		/// GROUND TRUTH FOR "IT IS THAT STATIC AND NOT ANOTHER". The trace reports
 		/// <c>UpdateValues () [0x000c7]</c>. Mono reports the offset a STATEMENT begins at, which
-		/// the caller frame in the same trace confirms: <c>Update () [0x002b5]</c>, where IL_02b5
-		/// is the <c>ldarg.0</c> opening the <c>UpdateValues()</c> call at IL_02b6. In
-		/// <c>UpdateValues</c>, IL_00c7 is <c>ldsfld class DetailsScreen DetailsScreen::Instance</c>
-		/// and IL_00d2 the <c>callvirt</c> against it; the statement before,
-		/// <c>mSelectable.SetName(...)</c>, opens at IL_00ab, so a null selectable would have been
+		/// the caller frame in the same trace confirms. In build 744825 the statement at that offset
+		/// is the one that reads <c>DetailsScreen.Instance</c> and calls a method on it; the
+		/// statement before it, which uses the selectable, begins at a different offset, so a null
+		/// selectable would have been
 		/// reported there instead.
 		///
 		/// WHY A FINALIZER AND NOT A FIX. The screen cannot be woken, because it is not there to

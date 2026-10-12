@@ -318,6 +318,10 @@ namespace OniFramework
 		/// kernel in the SimDLL then moves it in proportion to the liquid it moves. When the
 		/// liquid leaves the grid, its share leaves on one of <see cref="LiquidPayload"/>'s two
 		/// streams, so nothing is lost without a record.
+		/// <see cref="CellPropertyTransport.FollowsGasMass"/> is the gas twin,
+		/// UNCONSERVED -- see its summary -- and able to decay (<see cref="SetDecay"/>).
+		/// <see cref="CellPropertyTransport.FollowsGasMassConserved"/> is its conserved form
+		///, for an amount of matter: it settles (<see cref="SetSettle"/>) instead.
 		///
 		/// F32 properties only: an amount carried by mass has to be divisible. Anything else is
 		/// refused on <c>sim.message_refused</c>. Queued, and NOT saved: send it once per session,
@@ -367,9 +371,85 @@ namespace OniFramework
 
 		/// <summary>
 		/// <see cref="SetMixing"/>'s "every liquid-following property" target. The sim's own
-		/// <c>kPayloadMixingAllProperties</c>.
+		/// <c>kPayloadMixingAllProperties</c>. It does NOT reach a gas-following property: those
+		/// are set one at a time, by index.
 		/// </summary>
 		public const int AllProperties = -1;
+
+		/// <summary>
+		/// How fast a <see cref="CellPropertyTransport.FollowsGasMass"/> property FADES: every
+		/// substep each component of every gas cell is multiplied by
+		/// 2^(-0.2 / <paramref name="halfLifeSeconds"/>), and one that falls below
+		/// <paramref name="floor"/> becomes exactly zero -- so an aired-out room reads zero, and a
+		/// world whose property has all decayed stops paying for the pass. A half-life of 0 or
+		/// less switches decay off for that component, which is every property's default.
+		/// <paramref name="component"/> of <see cref="AllComponents"/> sets every one; the floor
+		/// is per property whichever component is named.
+		///
+		/// Refused, on <c>sim.message_refused</c>, for an unknown property, a component past the
+		/// arity, a non-finite value, and any property that does not follow gas: a liquid-carried
+		/// amount is conserved and ledgered, and a decay would unbalance its records. Setting a
+		/// property's transport away from gas resets its decay to off. Queued, and NOT saved: send
+		/// it once per game start, after <see cref="SetTransport"/>.
+		/// </summary>
+		public static unsafe void SetDecay(int propertyIdx, int component, float halfLifeSeconds, float floor)
+		{
+			byte[] payload = new byte[16];
+			Buffer.BlockCopy(BitConverter.GetBytes(propertyIdx), 0, payload, 0, 4);
+			Buffer.BlockCopy(BitConverter.GetBytes(component), 0, payload, 4, 4);
+			Buffer.BlockCopy(BitConverter.GetBytes(halfLifeSeconds), 0, payload, 8, 4);
+			Buffer.BlockCopy(BitConverter.GetBytes(floor), 0, payload, 12, 4);
+			fixed (byte* msg = payload)
+			{
+				global::Sim.SIM_HandleMessage(OniExtMessages.SetPayloadDecay, payload.Length, msg);
+			}
+		}
+
+		/// <summary>
+		/// <see cref="SetDecay"/>'s "every component" target. The sim's own
+		/// <c>kPayloadDecayAllComponents</c>.
+		/// </summary>
+		public const int AllComponents = -1;
+
+		/// <summary>
+		/// How fast a <see cref="CellPropertyTransport.FollowsGasMassConserved"/> property SETTLES
+		/// out of the air, and where to. <paramref name="targetPropertyIdx"/> names another
+		/// registered F32 property of the same arity that is
+		/// <see cref="CellPropertyTransport.Static"/>; every substep each component of every gas
+		/// cell moves the share 1 - 2^(-0.2 * m / <paramref name="halfLifeSeconds"/>) of itself
+		/// into the same component of the target on the same cell, where m is
+		/// <paramref name="surfaceMultiplier"/> when the cell borders a solid cell (left, right,
+		/// above or below) and 1 otherwise. A cell that stops holding gas moves its whole amount
+		/// there. One number leaves one property and enters the other, so the pair conserves.
+		///
+		/// The half-life is per component (<see cref="AllComponents"/> sets every one; 0 or less
+		/// switches that component's settling off). The multiplier and the target are per
+		/// PROPERTY whichever component is named; a multiplier below 1 is clamped to 1, and a
+		/// target of <see cref="NoSettleTarget"/> switches settling off and leaves a gasless
+		/// cell's amount where it is.
+		///
+		/// Refused, on <c>sim.message_refused</c>, for a property that is not conserved-gas, a
+		/// component past the arity, a non-finite value, and a target that is unregistered, the
+		/// property itself, not F32, of another arity, or carried by liquid or gas. Queued, and
+		/// NOT saved: send it once per game start, after <see cref="SetTransport"/>.
+		/// </summary>
+		public static unsafe void SetSettle(int propertyIdx, int component, float halfLifeSeconds,
+			float surfaceMultiplier, int targetPropertyIdx)
+		{
+			byte[] payload = new byte[20];
+			Buffer.BlockCopy(BitConverter.GetBytes(propertyIdx), 0, payload, 0, 4);
+			Buffer.BlockCopy(BitConverter.GetBytes(component), 0, payload, 4, 4);
+			Buffer.BlockCopy(BitConverter.GetBytes(halfLifeSeconds), 0, payload, 8, 4);
+			Buffer.BlockCopy(BitConverter.GetBytes(surfaceMultiplier), 0, payload, 12, 4);
+			Buffer.BlockCopy(BitConverter.GetBytes(targetPropertyIdx), 0, payload, 16, 4);
+			fixed (byte* msg = payload)
+			{
+				global::Sim.SIM_HandleMessage(OniExtMessages.SetGasPayloadSettle, payload.Length, msg);
+			}
+		}
+
+		/// <summary><see cref="SetSettle"/>'s "no target": settling off.</summary>
+		public const int NoSettleTarget = -1;
 
 		/// <summary>
 		/// What the SimDLL gives <c>sim.dissolved_mass</c> at registration, so a session that

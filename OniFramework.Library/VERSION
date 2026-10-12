@@ -1,0 +1,5 @@
+# The hand-set part of OniFramework.Library's version: MAJOR.MINOR, one line, nothing else.
+# Same scheme as ../VERSION: build.sh appends `git rev-list --count HEAD` and the short commit,
+# so the full string is MAJOR.MINOR.REV+SHA. MINOR when the public surface gains something a
+# mod can call, MAJOR when an existing surface changes shape. Read by LibraryVersion.Require.
+1.3

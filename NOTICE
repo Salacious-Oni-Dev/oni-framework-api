@@ -10,5 +10,12 @@ This repository contains no file of the game: no Klei source code, game binaries
 assets or game data. Building it needs an installed copy of the game, whose assemblies
 are referenced at build time and are not copied into the output.
 
-No third-party source code is included. The framework calls Harmony, which the game
-ships; it is referenced at build time and is not redistributed here.
+No third-party source code is included. The framework and its library (OniFramework.Library,
+in its own folder with its own copy of this licence) call Harmony, which the game ships; it
+is referenced at build time and is not redistributed here.
+
+The release zip carries onilibrary-shaders beside OniFramework.Library.dll and
+oniframework-shaders beside OniFramework.dll: Unity asset bundles built with Unity 6000.3.5
+from the project's own shaders in OniFramework.Library/shaders/ and OniFramework/shaders/
+(flame, spark, gas flame and smoke haze). They hold no Klei or Unity asset and no native code. The release zip also carries the SDK simulation library (native/SimDLL.dll)
+built from oni-sim-replacement; its own NOTICE applies.

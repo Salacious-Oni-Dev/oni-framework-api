@@ -564,6 +564,9 @@ namespace OniFramework
 
 		internal const string ReleaseFlag = "--stamp-release=";
 
+		/// <summary>This launch's <c>--stamp-release=</c> label, or null when it has none.</summary>
+		internal static string Release => ReleaseLabel();
+
 		/// <summary>The value of <c>--stamp-release=</c>, or null when the launch has none.</summary>
 		private static string ReleaseLabel()
 		{

@@ -22,23 +22,17 @@ namespace OniFramework
 	/// <c>ElementConverter</c> is the one behind 29 buildings and geysers, and is what
 	/// <see cref="ConversionEnthalpy"/> fixes. <c>EnergyGenerator</c> is a separate engine,
 	/// with its own <c>Formula</c>/<c>InputItem</c>/<c>OutputItem</c> types, behind the fuel
-	/// generators. Measured rather than assumed:
-	///
-	/// <code>
-	/// grep -l "ElementConverter" MethaneGeneratorConfig.cs PetroleumGeneratorConfig.cs  ->  (none)
-	/// grep -l "EnergyGenerator"  (the 29 ElementConverter configs)                      ->  (none)
-	/// </code>
+	/// generators. Measured rather than assumed: neither fuel generator's config (Natural Gas,
+	/// Petroleum) uses <c>ElementConverter</c>, and none of the 29 <c>ElementConverter</c> configs
+	/// uses <c>EnergyGenerator</c>.
 	///
 	/// The two sets are disjoint, so the rule that fixed one reaches none of the other. The
 	/// ARITHMETIC is shared -- both call <see cref="ConversionEnthalpyRule.Solve"/>, so the two
 	/// engines cannot drift apart -- but the reading of the recipe cannot be, because the types
 	/// have nothing in common beyond their shape.
 	///
-	/// WHAT VANILLA DOES. <c>EnergyGenerator.Emit</c>, build 744825:
-	///
-	/// <code>
-	/// float temperature = Mathf.Max(root_pe.Temperature, output.minTemperature);
-	/// </code>
+	/// WHAT VANILLA DOES. <c>EnergyGenerator.Emit</c>, build 744825, writes an emitted product at
+	/// the larger of the building's body temperature and the output's declared minimum temperature.
 	///
 	/// The fuel's own sensible heat is discarded at <c>storage.ConsumeIgnoringDisease</c> and
 	/// the product is written at the building's body temperature, floored by a constant. Cold
@@ -81,15 +75,10 @@ namespace OniFramework
 	///
 	/// THE STORED OUTPUT, WHICH READING THE C# ALONE DOES NOT SHOW. <c>Emit</c> has two halves,
 	/// and only one of them ever reads <c>minTemperature</c>. In the IL of game build 744825,
-	/// method <c>EnergyGenerator::Emit</c>:
-	///
-	/// <code>
-	/// IL_0036  callvirt PrimaryElement::get_Temperature()   AddGasChunk    <- store: true
-	/// IL_0060  callvirt PrimaryElement::get_Temperature()   AddLiquid      <- store: true
-	/// IL_0087  callvirt PrimaryElement::get_Temperature()   SpawnResource  <- store: true
-	/// IL_00ca  callvirt PrimaryElement::get_Temperature()
-	/// IL_00d5  call     Mathf::Max(float32, float32)                       <- store: false only
-	/// </code>
+	/// method <c>EnergyGenerator::Emit</c>, the three paths for a stored output (a gas chunk, a
+	/// liquid, a spawned resource) each read the body temperature and use it as it is. Only the
+	/// path for an output that is not stored takes the larger of the body temperature and
+	/// <c>minTemperature</c>.
 	///
 	/// So an output declared <c>store: true</c> is written at the body temperature and its
 	/// declared floor is **dead data**. The Natural Gas Generator's carbon dioxide is exactly
@@ -507,6 +496,37 @@ namespace OniFramework
 		public static bool TryReadFuel(EnergyGenerator generator, float dt,
 			out float heatCapacity, out float temperatureK)
 		{
+			return TryReadFuel(generator, dt, false, out heatCapacity, out temperatureK);
+		}
+
+		/// <summary>
+		/// <see cref="TryReadFuel(EnergyGenerator, float, out float, out float)"/>, choosing which
+		/// temperature each stored item contributes.
+		///
+		/// With <paramref name="useStoredTemperature"/> false this is that overload exactly: each
+		/// item's <c>PrimaryElement.Temperature</c>, which for an item with a live sim element
+		/// chunk is the chunk's temperature. A gas or liquid stored in an ordinary (not insulated)
+		/// Storage keeps its chunk, and the chunk keeps exchanging heat with the building's cell,
+		/// so that read can trail the value the game last set by a whole exchange.
+		///
+		/// With it true, each item contributes <c>PrimaryElement.InternalTemperature</c>, the
+		/// managed value every set writes first. Storage's Insulate modifier does not give that
+		/// read: it only disables the item's SimTemperatureTransfer, which zeroes the chunk's heat
+		/// capacity once but keeps the handle, and the next mass or temperature set on the item
+		/// restores the heat capacity. For a building that writes its stored fuel's temperature
+		/// itself and wants that value back.
+		/// </summary>
+		/// <param name="generator">The generator about to run its formula.</param>
+		/// <param name="dt">The tick length.</param>
+		/// <param name="useStoredTemperature">True to read each item's InternalTemperature instead
+		/// of its (chunk-backed) Temperature.</param>
+		/// <param name="heatCapacity">Fuel heat capacity for this tick, kJ/K.</param>
+		/// <param name="temperatureK">Mass-weighted fuel temperature, kelvin.</param>
+		/// <returns>False when nothing matching is in storage, in which case both outputs are
+		/// zero.</returns>
+		public static bool TryReadFuel(EnergyGenerator generator, float dt, bool useStoredTemperature,
+			out float heatCapacity, out float temperatureK)
+		{
 			heatCapacity = 0f;
 			temperatureK = 0f;
 			if (generator == null || generator.formula.inputs == null || !(dt > 0f))
@@ -551,7 +571,8 @@ namespace OniFramework
 					float itemHeatCapacity = primary.Mass * primary.Element.specificHeatCapacity;
 					mass += primary.Mass;
 					massTimesShc += itemHeatCapacity;
-					massTimesShcTimesT += itemHeatCapacity * primary.Temperature;
+					massTimesShcTimesT += itemHeatCapacity
+						* (useStoredTemperature ? primary.InternalTemperature : primary.Temperature);
 				}
 
 				if (!(mass > 0f) || !(massTimesShc > 0f))
@@ -945,8 +966,7 @@ namespace OniFramework
 		///
 		/// The fourth <c>get_Temperature</c> is identified by what follows it rather than by
 		/// its index, so a reordering of the branches cannot silently convert a stored output
-		/// into an emitted one. Verified against build 744825, where the five instructions sit
-		/// at IL_0036, IL_0060, IL_0087, IL_00ca and IL_00d5.
+		/// into an emitted one. Verified against build 744825.
 		/// </summary>
 		public static IEnumerable<CodeInstruction> EmitTranspiler(
 			IEnumerable<CodeInstruction> instructions)

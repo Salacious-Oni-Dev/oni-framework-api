@@ -393,8 +393,8 @@ namespace OniFramework
 		/// <summary>
 		/// The runtime half of a mixture fill. <see cref="BlueprintWorld"/> already put the fill's
 		/// TOTAL mass into every cell as the FIRST listed species, because a sim cell holds exactly
-		/// one element. This promotes each cell's room to the new engine and converts the remaining
-		/// species across with <c>GasMixtureFacade.ConvertFromVanilla</c>, which injects into the
+		/// one element. This promotes each cell's room to the new engine and converts every
+		/// species across (the first one last) with <c>GasMixtureFacade.ConvertFromVanilla</c>, which injects into the
 		/// mixture layer and takes the same amount back out of the vanilla layer in one pair -- so
 		/// the total mass in the cell is unchanged by construction, not by arithmetic that has to
 		/// be checked.
@@ -432,11 +432,35 @@ namespace OniFramework
 
 					GasMixtureFacade.PromoteRoom(cell);
 
-					// From index 1: species 0 is already in the cell as its vanilla element, put
-					// there by the canvas, and converting it too would leave the cell with no
-					// vanilla mass for the others to be taken from.
-					for (int s = 1; s < fill.mixture.Count; s++)
+					// What the cell's vanilla layer holds NOW, read before any of this cell's
+					// conversions (they are deferred ext:: messages, so Grid still shows the
+					// canvas's paint plus whatever the world did to it since). Every conversion
+					// is clamped to it: ConvertFromVanilla injects unconditionally and only its
+					// removal clamps, so asking for more than the cell holds creates mass.
+					Element vanilla = Grid.Element[cell];
+					float budgetKg = vanilla != null && vanilla.IsGas ? Grid.Mass[cell] : 0f;
+
+					// From index 1 first, species 0 LAST: species 0 is in the cell as its vanilla
+					// element carrying the fill's TOTAL mass, put there by the canvas, so the others
+					// are taken out of it before it is converted itself. Before this, species 0
+					// was never converted at all and stayed in the vanilla layer of a promoted
+					// room, where nothing that reads the mixture sees it: IC10AIRLOCK's air fill
+					// (nitrogen first) gave a mixture of oxygen only, and the nitrogen surfaced as
+					// 3.97 kPa no vent could draw once the chamber's mixture was emptied.
+					//
+					// Species 0 takes ALL that is left of its own element, not its listed mass: the
+					// world runs before this step, so a cell can hold more or less than the canvas
+					// painted. Before this, every species was converted at its listed mass.
+					// IC10AIRLOCK's chamber leaked about 1.5 kg of its nitrogen paint into the
+					// outside vacuum through its unbuilt door cells before this ran, and the fixed
+					// masses injected it back from nothing, while the door builds later pushed
+					// the door cells' share back in as vanilla gas under the mixture (in
+					// tests: 1.475 kg hidden in one cell, a 69 kPa start, an oxygen-rich
+					// refill). Clamped, the same world started at 62 kPa; the
+					// blueprint now seals its door cells so the canvas keeps the air.
+					for (int k = 1; k <= fill.mixture.Count; k++)
 					{
+						int s = k % fill.mixture.Count;
 						SpeciesSpec species = fill.mixture[s];
 						if (species == null || species.mass <= 0f)
 						{
@@ -447,8 +471,13 @@ namespace OniFramework
 						{
 							continue;
 						}
-						GasMixtureFacade.ConvertFromVanilla(cell,
-							ElementLoader.elements.IndexOf(element), species.mass);
+						float kg = s == 0 && element == vanilla ? budgetKg : Mathf.Min(species.mass, budgetKg);
+						if (!(kg > 0f))
+						{
+							continue;
+						}
+						budgetKg -= kg;
+						GasMixtureFacade.ConvertFromVanilla(cell, ElementLoader.elements.IndexOf(element), kg);
 						converted++;
 					}
 				}

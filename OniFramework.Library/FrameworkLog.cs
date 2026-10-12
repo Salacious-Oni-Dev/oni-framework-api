@@ -6,20 +6,11 @@ namespace OniFramework
 	/// The framework's log levels, and the reason it does not use Unity's directly.
 	///
 	/// <b>ONI TREATS <c>Debug.LogError</c> AS A CRASH.</b> This is not a style preference, it is
-	/// what the game's own code does with the call. From <c>KCrashReporter.HandleLog</c>:
-	/// <code>
-	///     if (!(errorScreen == null) || (type != LogType.Exception &amp;&amp; type != 0) || ...)
-	///             return;                     // LogType.Error IS 0, so an error does NOT return
-	///     ...
-	///     SpeedControlScreen.Instance.Pause(playSound: true, isCrashed: true);
-	///     ShowDialog(text2, text3);
-	/// </code>
-	/// and from <c>ShowDialog</c>, when any crashable mod is loaded:
-	/// <code>
-	///     Global.Instance.modManager.SearchForModsInStackTrace(stackTrace2);
-	///     errorDialog.PopupDisableModsDialog(stackTrace, OnQuitToDesktopCrashed,
-	///         (modManager.IsInDevMode() || !terminateOnError) ? OnCloseErrorDialog : null);
-	/// </code>
+	/// what the game's own code does with the call. <c>KCrashReporter.HandleLog</c> returns early
+	/// for most log types, but not for an error (<c>LogType.Error</c> is 0): for an error it pauses
+	/// the game as crashed and shows the crash dialog. When any mod that can crash is loaded, that
+	/// dialog searches the stack trace for mods and offers to disable them, and outside dev mode it
+	/// offers only quitting to the desktop.
 	/// So one <c>Debug.LogError</c> anywhere in this assembly:
 	/// <list type="number">
 	/// <item>pauses the simulation with <c>isCrashed: true</c>;</item>

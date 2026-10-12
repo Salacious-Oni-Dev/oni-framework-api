@@ -11,17 +11,11 @@ namespace OniFramework
 	/// from simply cooking every machine that sits in a vacuum.
 	///
 	/// PORTED FROM STATIONEERS, structurally, from <c>AtmosphereHelper.CalculateEntropy</c> /
-	/// <c>CalculateThingEntropy</c>:
-	///
-	/// <code>
-	/// if (internal.T &lt;= globalAtmosphere(grid).T) return 0;      // one-way: only ever sheds
-	/// Tref  = global.T &lt; 1 ? 50 : global.T;                       // vacuum floor
-	/// Tsink = Tref;
-	/// if (world != null &amp;&amp; Tref &lt; world.T)                       // local air blends in,
-	///     Tsink = Lerp(Tref, world.T, clamp01(world.moles/...));  // weighted by ITS pressure
-	/// return Clamp(radiationFactor * surfaceArea * internal.HeatExchangeRatio() * curve(dT),
-	///              0, internal.TotalEnergy / 2);                   // overshoot guard
-	/// </code>
+	/// <c>CalculateThingEntropy</c>. A body sheds heat only when it is hotter than the global atmosphere, never gains
+	/// it. The sink temperature is the global atmosphere's, with a floor of 50 K in vacuum, blended
+	/// toward the local air when that is warmer, weighted by the local air's pressure. The loss is
+	/// a radiation factor times the surface area, the body's heat-exchange ratio and a curve of the
+	/// temperature gap, and never more than half the body's energy in one step.
 	///
 	/// THE ONE PLACE THIS DELIBERATELY DOES NOT FOLLOW STATIONEERS, and the reason matters.
 	/// Stationeers lerps the <i>sink</i> toward the local medium. Reproducing that verbatim was
@@ -59,7 +53,7 @@ namespace OniFramework
 	///
 	/// STATIONEERS DOES NO BETTER. Its <c>PlanetaryAtmosphereSimulation</c> looks like a real
 	/// reservoir that receives the energy (<c>AddEnergy</c>) and gives it back when the gradient
-	/// reverses (<c>RemoveEnergy</c>), but both methods begin <c>if (!IsGlobalInteraction ...) return;</c>,
+	/// reverses (<c>RemoveEnergy</c>), but both methods return at once unless the interaction is global,
 	/// and <c>IsGlobalInteraction</c> is a get-only property returning the literal <c>false</c>
 	/// in the shipped build. Its planet discards a radiator's heat exactly as this does. What it
 	/// has that this does not is a sink <i>temperature</i> that moves -- driven by solar angle and

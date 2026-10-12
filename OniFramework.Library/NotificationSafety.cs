@@ -10,23 +10,9 @@ namespace OniFramework
 	/// because Klei invokes it without a null check.
 	///
 	/// THE VANILLA DEFECT, in game build 744825. The two halves of that class are
-	/// not written the same way:
-	///
-	/// <code>
-	/// private void DoAddNotification(Notification notification) {
-	///     notifications.Add(notification);
-	///     if (this.notificationAdded != null) {      // guarded
-	///         this.notificationAdded(notification);
-	///     }
-	/// }
-	///
-	/// public void RemoveNotification(Notification notification) {
-	///     ...
-	///     if (notifications.Remove(notification)) {
-	///         this.notificationRemoved(notification);   // NOT guarded
-	///     }
-	/// }
-	/// </code>
+	/// not written the same way: adding a notification checks that someone is subscribed to
+	/// <c>notificationAdded</c> before raising it, but removing one raises
+	/// <c>notificationRemoved</c> with no such check.
 	///
 	/// The only subscriber is <c>NotificationDisplayer.OnSpawn</c>. Wherever that has not run --
 	/// a headless or rig boot, a world brought up before the notification UI, a screen torn down

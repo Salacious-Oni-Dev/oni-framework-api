@@ -511,7 +511,12 @@ namespace OniFramework
 		/// of it with real molar mass, over the volume the gas actually has
 		/// (<see cref="GasVolumeM3"/>). In a room the mixture layer owns, that view can lag the
 		/// mixture; at a tile of depth the water's own ~9.8 kPa already dominates the difference.
-		/// A column capped by a solid has no surface gas, and counts only the liquid.
+		/// A column capped by a solid has no surface gas, and counts only the liquid -- unless L2
+		/// hydrostatics is on with its implicit solve, when the column's surface
+		/// term is the sim's: <see cref="SimTunable.HydroReferencePa"/> plus the top pressure the
+		/// solve found for it, read off <see cref="Hydrostatics.TryProbe"/> of the column's top
+		/// cell, so a bubble and the sim's fizz test see the same confined pressure. That read
+		/// takes the sim's barrier, and only solid-capped columns pay it.
 		/// </summary>
 		public static float PressureAtPa(Vector2 position)
 		{
@@ -537,7 +542,25 @@ namespace OniFramework
 				c = Grid.CellAbove(c);
 			}
 			float surfacePa = Grid.IsValidCell(c) ? CapSurfacePressurePa(c) : 0f;
+			if (Grid.IsValidCell(c) && Grid.Element[c] != null && Grid.Element[c].IsSolid)
+			{
+				surfacePa = ConfinedSurfacePa(Grid.CellBelow(c), surfacePa);
+			}
 			return surfacePa + columnKg * LiveGravity;
+		}
+
+		// The sim's surface term for a solid-capped column whose top liquid cell is `top`: its
+		// probe's centre pressure less half the cell's own weight, which is exactly the surface
+		// term the sim added (FizzLocalPressure with nothing above). `fallback` when the probe has
+		// nothing to say: mode off, an older DLL, or a column the last pass did not cover.
+		private static float ConfinedSurfacePa(int top, float fallback)
+		{
+			HydroProbe probe;
+			if (!Hydrostatics.Enabled || !Hydrostatics.TryProbe(top, out probe) || probe.Cap != HydroCap.Confined)
+			{
+				return fallback;
+			}
+			return Mathf.Max(0f, probe.LocalPa - 0.5f * Solubility.SolutionMassKg(top) * LiveGravity);
 		}
 
 		/// <summary>
@@ -761,8 +784,99 @@ namespace OniFramework
 		// ------------------------------------------------------------------ bubbles (public)
 
 		/// <summary>
+		/// The smallest bubble vanilla will make. <c>BubbleManager.SpawnBubble</c> returns
+		/// without spawning anything below it (<c>mass &lt; 1E-09f</c>) and logs "below the
+		/// sim's minimum mass threshold", so a mass handed to it under this is destroyed.
+		/// </summary>
+		private const float VanillaMinimumBubbleKg = 1e-9f;
+
+		/// <summary>
+		/// Gas that was asked to become a bubble and was too little to be one, waiting for the
+		/// next bubble of the same element on the same world.
+		///
+		/// WHY IT IS HELD AND NOT PUT ANYWHERE ELSE. The sim releases dissolved gas in whatever
+		/// amount a cell held, and a cell that mixing has left a trace in holds 1e-15..1e-9 kg:
+		/// 23 such releases in ten minutes of one colony save, each of which
+		/// vanilla dropped and logged. The only other place for it is the cell, through
+		/// <c>AddRemoveSubstance</c>, and a gas added to a liquid cell DISPLACES the liquid
+		/// (<c>AddGas</c> calls <c>DisplaceLiquid</c>) -- a tile of water moved aside for a
+		/// picogram. So it waits here and rides on the next real bubble instead, mass, heat and
+		/// germs together.
+		///
+		/// Not saved: vanilla deletes every bubble in flight on load
+		/// (<c>BubbleManager.OnDeserialized</c>), and this is less than one of those per
+		/// element. Dropped with the manager it was held for, so nothing crosses into another
+		/// colony.
+		/// </summary>
+		private struct Residue
+		{
+			public float Kg;
+			public float KgK;
+			public byte DiseaseIdx;
+			public int DiseaseCount;
+		}
+
+		private static readonly Dictionary<long, Residue> Residues =
+			new Dictionary<long, Residue>();
+
+		private static BubbleManager residueOwner;
+
+		/// <summary>
+		/// Folds any held residue of <paramref name="element"/> on this world into the mass
+		/// about to be spawned. False means the total is still below
+		/// <see cref="VanillaMinimumBubbleKg"/> and is now held: the caller spawns nothing, and
+		/// the mass is accounted for.
+		/// </summary>
+		private static bool TakeResidue(SimHashes element, Vector2 position, ref float massKg,
+			ref float temperatureK, ref byte diseaseIdx, ref int diseaseCount)
+		{
+			if (!ReferenceEquals(residueOwner, BubbleManager.instance))
+			{
+				Residues.Clear();
+				residueOwner = BubbleManager.instance;
+			}
+			if (Residues.Count == 0 && massKg >= VanillaMinimumBubbleKg)
+			{
+				return true;
+			}
+			int cell = Grid.PosToCell(position);
+			long world = Grid.IsValidCell(cell) ? Grid.WorldIdx[cell] : byte.MaxValue;
+			long key = (world << 32) | (uint)(int)element;
+			Residue held;
+			if (!Residues.TryGetValue(key, out held))
+			{
+				if (massKg >= VanillaMinimumBubbleKg)
+				{
+					return true;
+				}
+				held.DiseaseIdx = byte.MaxValue;
+			}
+			Klei.SimUtil.DiseaseInfo germs = Klei.SimUtil.CalculateFinalDiseaseInfo(held.DiseaseIdx,
+				held.DiseaseCount, diseaseIdx, diseaseCount);
+			held.Kg += massKg;
+			held.KgK += massKg * temperatureK;
+			held.DiseaseIdx = germs.idx;
+			held.DiseaseCount = germs.count;
+			if (held.Kg < VanillaMinimumBubbleKg)
+			{
+				Residues[key] = held;
+				return false;
+			}
+			Residues.Remove(key);
+			massKg = held.Kg;
+			temperatureK = held.KgK / held.Kg;
+			diseaseIdx = held.DiseaseIdx;
+			diseaseCount = held.DiseaseCount;
+			return true;
+		}
+
+		/// <summary>
 		/// Spawn a bubble through vanilla's <c>BubbleManager</c>, at the default velocity, so
 		/// this class governs it. Returns false if there is no manager (no running world).
+		///
+		/// A mass below vanilla's floor (1e-9 kg) is not spawned and not lost: it is held and
+		/// added to the next bubble of the same element on the same world, and this still
+		/// returns true, because the mass has been taken.
 		/// </summary>
 		public static bool Spawn(SimHashes element, Vector2 position, float massKg,
 			float temperatureK, byte diseaseIdx = byte.MaxValue, int diseaseCount = 0)
@@ -770,6 +884,18 @@ namespace OniFramework
 			if (BubbleManager.instance == null)
 			{
 				return false;
+			}
+			if (!(massKg > 0f))
+			{
+				// Nothing to hold either; vanilla refuses it and says so, as before.
+				BubbleManager.instance.SpawnBubble(element, position, massKg, temperatureK,
+					new BubbleManager.Disease { Idx = diseaseIdx, Count = diseaseCount });
+				return true;
+			}
+			if (!TakeResidue(element, position, ref massKg, ref temperatureK, ref diseaseIdx,
+				ref diseaseCount))
+			{
+				return true;
 			}
 			BubbleManager.instance.SpawnBubble(element, position, massKg, temperatureK,
 				new BubbleManager.Disease { Idx = diseaseIdx, Count = diseaseCount });
@@ -797,6 +923,11 @@ namespace OniFramework
 		/// evenly across the middle of the tile, left to right, with no random offset, so the
 		/// same call always makes the same bubbles. Returns how many were spawned; 0 if there is
 		/// no running world or nothing to spawn.
+		///
+		/// A mass below vanilla's floor (1e-9 kg) is held for the next bubble of the same
+		/// element on the same world rather than spawned (see <see cref="Spawn"/>), and returns
+		/// 1: to a caller the mass has been taken, and a caller that read 0 would release it a
+		/// second time. No bubble of a split is made smaller than that floor either.
 		/// </summary>
 		public static int SpawnSplit(SimHashes element, Vector2 position, float massKg,
 			float temperatureK, byte diseaseIdx = byte.MaxValue, int diseaseCount = 0,
@@ -810,10 +941,23 @@ namespace OniFramework
 			{
 				maxVolumeM3 = SizeLevelVolumesM3[SizeLevelVolumesM3.Length - 1];
 			}
+			if (!TakeResidue(element, position, ref massKg, ref temperatureK, ref diseaseIdx,
+				ref diseaseCount))
+			{
+				return 1;
+			}
 			float rho = DensityKgPerM3(element, temperatureK, PressureAtPa(position));
 			float maxBubbleKg = rho > 0f ? rho * maxVolumeM3 : massKg;
 			int count = maxBubbleKg > 0f ? Mathf.CeilToInt(massKg / maxBubbleKg) : 1;
 			count = Mathf.Clamp(count, 1, MaxSplitBubbles);
+			// Thin gas at low pressure can make maxBubbleKg smaller than vanilla's floor; fewer,
+			// larger bubbles then, so that none is dropped.
+			// Compared as floats: kilograms over nanograms does not fit an int.
+			float mostBubbles = massKg / (2f * VanillaMinimumBubbleKg);
+			if (mostBubbles < count)
+			{
+				count = Mathf.Max(1, (int)mostBubbles);
+			}
 			float each = massKg / count;
 			int diseaseEach = diseaseCount / count;
 			float spent = 0f;

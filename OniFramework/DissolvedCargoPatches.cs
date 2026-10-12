@@ -150,7 +150,7 @@ namespace OniFramework
 				return;
 			}
 			int cell = __instance.soaInfo.GetCell(conduit.idx);
-			if (!Grid.IsValidCell(cell) || !(DissolvedCargo.ConduitTotal(cell) > 0f))
+			if (!Grid.IsValidCell(cell) || !(DissolvedCargo.ConduitAny(cell) > 0f))
 			{
 				return;
 			}
@@ -200,7 +200,7 @@ namespace OniFramework
 				return;
 			}
 			int cell = __instance.soaInfo.GetCell(conduit.idx);
-			if (Grid.IsValidCell(cell) && DissolvedCargo.ConduitTotal(cell) > 0f)
+			if (Grid.IsValidCell(cell) && DissolvedCargo.ConduitAny(cell) > 0f)
 			{
 				__state = __instance.GetContents(cell).mass;
 			}
@@ -281,7 +281,7 @@ namespace OniFramework
 				return false;
 			}
 			float share = Mathf.Min(1f, accepted / p.MassRemaining);
-			for (int lane = 0; lane < DissolvedCargo.Lanes; lane++)
+			for (int lane = 0; lane < p.Lanes.Length; lane++)
 			{
 				float take = p.Lanes[lane] * share;
 				if (take > 0f)
@@ -453,7 +453,7 @@ namespace OniFramework
 				return null;
 			}
 			float[] taken = null;
-			for (int lane = 0; lane < DissolvedCargo.Lanes; lane++)
+			for (int lane = 0; lane < DissolvedCargo.Width; lane++)
 			{
 				float have = DissolvedCargo.ConduitLane(cell, lane);
 				float take = have * Mathf.Min(1f, share);
@@ -463,7 +463,7 @@ namespace OniFramework
 				}
 				if (taken == null)
 				{
-					taken = new float[DissolvedCargo.Lanes];
+					taken = DissolvedCargo.NewLanes();
 				}
 				taken[lane] = take;
 				DissolvedCargo.ConduitAdd(cell, lane, -take);
@@ -473,7 +473,7 @@ namespace OniFramework
 
 		private static void GiveToItem(GameObject item, float[] lanes)
 		{
-			for (int lane = 0; lane < DissolvedCargo.Lanes; lane++)
+			for (int lane = 0; lane < lanes.Length; lane++)
 			{
 				if (lanes[lane] > 0f)
 				{
@@ -490,7 +490,7 @@ namespace OniFramework
 				return;
 			}
 			share = Mathf.Min(1f, share);
-			for (int lane = 0; lane < DissolvedCargo.Lanes; lane++)
+			for (int lane = 0; lane < DissolvedCargo.Width; lane++)
 			{
 				float take = DissolvedCargo.ItemLane(item, lane) * share;
 				if (take > 0f)
@@ -560,8 +560,8 @@ namespace OniFramework
 				}
 				// The lanes are COPIED, because the object holding them may not survive this
 				// call: a chunk consumed to zero is destroyed inside it, component and all.
-				float[] lanes = new float[DissolvedCargo.Lanes];
-				for (int lane = 0; lane < DissolvedCargo.Lanes; lane++)
+				float[] lanes = DissolvedCargo.NewLanes();
+				for (int lane = 0; lane < lanes.Length; lane++)
 				{
 					lanes[lane] = cargo.Lane(lane);
 				}
@@ -606,7 +606,7 @@ namespace OniFramework
 						share = 1f;
 					}
 				}
-				for (int lane = 0; lane < DissolvedCargo.Lanes; lane++)
+				for (int lane = 0; lane < snapshot.Lanes.Length; lane++)
 				{
 					float kg = snapshot.Lanes[lane] * share;
 					if (!(kg > 0f))
@@ -615,7 +615,7 @@ namespace OniFramework
 					}
 					if (taken == null)
 					{
-						taken = new float[DissolvedCargo.Lanes];
+						taken = DissolvedCargo.NewLanes();
 					}
 					taken[lane] += kg;
 					if (snapshot.Item != null)

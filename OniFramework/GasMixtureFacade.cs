@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using HarmonyLib;
+using UnityEngine;
 
 namespace OniFramework
 {
@@ -335,6 +337,68 @@ namespace OniFramework
 		}
 
 		/// <summary>
+		/// Whether the loaded SimDLL implements <see cref="ModifyCellEnergy"/>'s message
+		/// (<c>kModifyMixtureCellEnergy</c>). Read from the DLL's own message table,
+		/// so a stock or older SimDLL answers false rather than silently dropping the heat.
+		/// </summary>
+		public static bool ModifyCellEnergyAvailable
+		{
+			get
+			{
+				if (modifyCellEnergyKnown == 0)
+				{
+					modifyCellEnergyKnown =
+						SimExtMessages.IndexOfId(OniExtMessages.ModifyMixtureCellEnergy) >= 0 ? 1 : -1;
+				}
+				return modifyCellEnergyKnown > 0;
+			}
+		}
+
+		// 0 not yet asked, 1 implemented, -1 not. The table cannot change while the DLL is loaded.
+		private static int modifyCellEnergyKnown;
+
+		/// <summary>
+		/// Adds <paramref name="kilojoules"/> (negative cools) to <paramref name="cell"/>'s one
+		/// shared temperature, priced against the heat capacity of EVERYTHING the cell holds: its
+		/// vanilla PhaseEntry's m*c when that element has a phase, plus every gas-mixture slot's.
+		///
+		/// Use it wherever heat has to reach gas that may live in the mixture layer. Klei's
+		/// <c>SimMessages.ModifyEnergy</c> refuses a cell whose element has no phase, and a
+		/// promoted room's cells read Vacuum with no mass, so ModifyEnergy into a promoted room
+		/// deletes the heat (booked as <c>cell_energy_refused</c>). Found by the sprinkler test:
+		/// the falling-liquid exchange could neither heat nor cool the gas under the
+		/// spray.
+		///
+		/// Unlike ModifyEnergy there is no ceiling argument. The sim clamps the result to
+		/// 1..10000 K. What the cell cannot take -- the clamp's cut, or everything when it holds no
+		/// more than 1 g in both layers -- was booked as <c>cell_energy_refused</c> and deleted by
+		/// older SimDLLs. Now it goes to the cell's gas neighbours and then
+		/// into the cell's carry for its next payment; see <see cref="EnergyLedgerFacade.Snapshot.OnizHandedKJ"/>
+		/// and <see cref="EnergyLedgerFacade.Snapshot.OnizCarriedKJ"/>. Only the PhaseEntry's share is booked as
+		/// <c>cell_energy_msg</c>: the mixture layer is outside the vanilla energy ledger. Runs
+		/// Klei's state transition on the PhaseEntry, as ModifyEnergy does. Queued: it lands at
+		/// the next drain, before that drain's ModifyEnergy and ModifyCell messages.
+		///
+		/// Returns false, and sends nothing, when the SimDLL does not implement the message
+		/// (<see cref="ModifyCellEnergyAvailable"/>) or the amount is not finite.
+		/// </summary>
+		public static unsafe bool ModifyCellEnergy(int cell, float kilojoules)
+		{
+			if (!ModifyCellEnergyAvailable || float.IsNaN(kilojoules) || float.IsInfinity(kilojoules))
+			{
+				return false;
+			}
+			byte[] payload = new byte[8];
+			Buffer.BlockCopy(BitConverter.GetBytes(cell), 0, payload, 0, 4);
+			Buffer.BlockCopy(BitConverter.GetBytes(kilojoules), 0, payload, 4, 4);
+			fixed (byte* msg = payload)
+			{
+				global::Sim.SIM_HandleMessage(OniExtMessages.ModifyMixtureCellEnergy, payload.Length, msg);
+			}
+			return true;
+		}
+
+		/// <summary>
 		/// Takes <paramref name="massKg"/> out of <paramref name="cell"/>'s vanilla PhaseEntry
 		/// mass (whatever single element already occupies that cell), clamped natively so the
 		/// cell's mass can never go negative -- a removal request for more than the cell holds
@@ -424,6 +488,107 @@ namespace OniFramework
 			}
 		}
 
+		/// <summary>What <see cref="PromoteRoomWithGas"/> did.</summary>
+		public enum PromoteWithGasResult
+		{
+			/// <summary>The loaded SimDLL does not export <c>SIM_PromoteRoomWithGas</c> (stock, or
+			/// an older custom one). Nothing was sent; nothing changed.</summary>
+			Unavailable = -2,
+
+			/// <summary>The cell is in no room: no world, an invalid cell, or a solid one.</summary>
+			NoRoom = -1,
+
+			/// <summary>The room was already promoted. Nothing was touched.</summary>
+			AlreadyPromoted = 0,
+
+			/// <summary>The room was promoted now, its vanilla gas moved into the mixture.</summary>
+			Promoted = 1,
+		}
+
+		[DllImport("SimDLL")]
+		private static extern int SIM_PromoteRoomWithGas(int cellIdx, out float outMovedKg);
+
+		// Its own latch, not the facade's: an older custom SimDLL has every other
+		// gas-mixture export, and one missing symbol must not switch them all off.
+		private static bool promoteWithGasUnavailable;
+
+		/// <summary>
+		/// Whether the loaded SimDLL exports <c>SIM_PromoteRoomWithGas</c>. True until
+		/// a call has actually failed, the same shape as <see cref="Available"/>.
+		/// </summary>
+		public static bool PromoteRoomWithGasAvailable
+		{
+			get { return !unavailable && !promoteWithGasUnavailable; }
+		}
+
+		/// <summary>
+		/// Promotes the room <paramref name="cell"/> is in AND moves that room's vanilla gas into the
+		/// mixture, NOW: the native half of <see cref="BlockedGasAddPolicy.PromoteAndMix"/>, on
+		/// request (<c>SIM_PromoteRoomWithGas</c>).
+		///
+		/// Use it BEFORE adding a different gas to a vanilla room when the add must mix. Under the
+		/// policy, an add is only "blocked" when Klei's <c>AddGas</c> cannot displace the gas
+		/// already there, and in a room of one gas it nearly always can: a gram of flame gas sent
+		/// into an oxygen cell moves the cell's whole 80 g of oxygen into the next cell and takes
+		/// the cell at its own temperature (seen in a campfire test).
+		/// Promoted first, the same add takes the mixture path and blends by heat capacity.
+		///
+		/// SYNCHRONOUS, unlike <see cref="PromoteRoom"/>: one sim-thread rendezvous (WaitIdle), and
+		/// the room is promoted when this returns, so gas queued afterwards lands in it. Vanilla's
+		/// published grid (<c>Grid.Mass</c>, <c>Grid.Element</c>) still shows the absorbed gas for
+		/// one more frame, so a caller deciding from the grid may call once more than needed; that
+		/// call answers <see cref="PromoteWithGasResult.AlreadyPromoted"/> and touches nothing.
+		/// Not for per-frame polling: the first call per room is O(cells in the room).
+		/// </summary>
+		/// <param name="movedKg">The vanilla gas absorbed, kg; 0 unless <see cref="PromoteWithGasResult.Promoted"/>.</param>
+		public static PromoteWithGasResult PromoteRoomWithGas(int cell, out float movedKg)
+		{
+			movedKg = 0f;
+			if (!PromoteRoomWithGasAvailable)
+			{
+				return PromoteWithGasResult.Unavailable;
+			}
+			try
+			{
+				int r = SIM_PromoteRoomWithGas(cell, out movedKg);
+				return r > 0 ? PromoteWithGasResult.Promoted
+					: r == 0 ? PromoteWithGasResult.AlreadyPromoted
+					: PromoteWithGasResult.NoRoom;
+			}
+			catch (EntryPointNotFoundException)
+			{
+				promoteWithGasUnavailable = true;
+				FrameworkLog.Warn("GasMixtureFacade: this SimDLL does not export SIM_PromoteRoomWithGas "
+					+ "so PromoteRoomWithGas answers Unavailable until the game restarts; "
+					+ "the other gas-mixture exports are unaffected.");
+				movedKg = 0f;
+				return PromoteWithGasResult.Unavailable;
+			}
+			catch (DllNotFoundException e)
+			{
+				ReportMissingLibrary(e);
+				movedKg = 0f;
+				return PromoteWithGasResult.Unavailable;
+			}
+		}
+
+		/// <summary>
+		/// <see cref="PromoteRoom"/> with the room's air taken in: the room is promoted and every
+		/// gas cell's vanilla mass moves into its mixture slot in the same sim step, so the room
+		/// keeps its air instead of reading empty. This is
+		/// what a building that makes its room a mixture room should send (the Steam Room's Sauna).
+		/// Idempotent. Deferred one tick like every ext message.
+		/// On an older SimDLL the id is unknown and the sim refuses it; nothing happens.
+		/// </summary>
+		public static unsafe void PromoteRoomAndAbsorb(int cell)
+		{
+			byte[] payload = BitConverter.GetBytes(cell);
+			fixed (byte* msg = payload)
+			{
+				global::Sim.SIM_HandleMessage(OniExtMessages.PromoteRoomAbsorb, payload.Length, msg);
+			}
+		}
+
 		/// <summary>
 		/// What a gas add does when it has nowhere to go. The native values are
 		/// <c>OniBlockedGasAddPolicy</c> in <c>abi/sim_ext_api.h</c>.
@@ -439,6 +604,15 @@ namespace OniFramework
 			/// the blocked cell at its own temperature. Nothing is deleted.</summary>
 			PromoteAndMix = 1,
 		}
+
+		/// <summary>
+		/// The policy last sent with <see cref="SetBlockedGasAddPolicy"/>, or
+		/// <see cref="BlockedGasAddPolicy.Vanilla"/> if nothing has sent one. What managed code
+		/// asked for, not a read back from the sim: a caller that adds a different gas into an
+		/// occupied cell (<see cref="FallingLiquidExchange"/>'s vapour) checks it before relying on
+		/// the add being promoted rather than deleted.
+		/// </summary>
+		public static BlockedGasAddPolicy BlockedGasAddPolicySent { get; private set; }
 
 		/// <summary>
 		/// Sets what a blocked <c>ModifyCell</c> gas add does
@@ -461,11 +635,29 @@ namespace OniFramework
 		/// </summary>
 		public static unsafe void SetBlockedGasAddPolicy(BlockedGasAddPolicy policy)
 		{
+			BlockedGasAddPolicySent = policy;
 			byte[] payload = BitConverter.GetBytes((int)policy);
 			fixed (byte* msg = payload)
 			{
 				global::Sim.SIM_HandleMessage(OniExtMessages.SetBlockedGasAddPolicy, payload.Length, msg);
 			}
+			blockedGasAddPolicy = policy;
+		}
+
+		private static BlockedGasAddPolicy blockedGasAddPolicy = BlockedGasAddPolicy.Vanilla;
+
+		/// <summary>
+		/// The policy last sent with <see cref="SetBlockedGasAddPolicy"/> since the game started:
+		/// <see cref="BlockedGasAddPolicy.Vanilla"/> until something sends one. A mirror of what
+		/// was SENT, not a read of the sim (the sim has no read for it); since every sender goes
+		/// through <see cref="SetBlockedGasAddPolicy"/>, the two agree. The send is queued but
+		/// drains before <c>ModifyCell</c>, so an add sent after a change already sees it.
+		/// <see cref="Combustion"/> asks it to decide whether a burn's products may be spread
+		/// over cells holding other gases.
+		/// </summary>
+		public static BlockedGasAddPolicy CurrentBlockedGasAddPolicy
+		{
+			get { return blockedGasAddPolicy; }
 		}
 
 		// Not part of Klei's ABI, but not gameplay-hot either: `SIM_DebugRoomOwned` does a full
@@ -529,6 +721,9 @@ namespace OniFramework
 		[DllImport("SimDLL")]
 		private static extern float SIM_GasPressure(int cellIdx);
 
+		[DllImport("SimDLL")]
+		private static extern float SIM_GasTemperature(int cellIdx);
+
 		/// <summary>
 		/// <paramref name="cell"/>'s total gas-mixture pressure in Pa (PV=nRT, Dalton's law summed
 		/// across every species present -- <c>sim/gas_mixture.h</c>'s own <c>CellPressure</c>,
@@ -575,6 +770,95 @@ namespace OniFramework
 				return false;
 			}
 			pressurePa = result;
+			return true;
+		}
+
+		// Its own latch, NOT <see cref="unavailable"/>: an older SimDLL lacks only this
+		// export, and latching the whole facade on it would switch every mixture read off on a
+		// DLL that answers all of them.
+		private static bool temperatureUnavailable;
+
+		/// <summary>
+		/// The mixture cell's one shared temperature, in K.
+		/// The game's own <c>Grid.Temperature</c> cannot give it: a promoted cell reads vacuum in the
+		/// vanilla grid. False for a cell holding no mixture, a bad cell, no sim, or an older DLL.
+		/// Takes the sim's barrier.
+		/// </summary>
+		public static bool TryGetTemperature(int cell, out float temperatureK)
+		{
+			temperatureK = 0f;
+			if (unavailable || temperatureUnavailable)
+			{
+				return false;
+			}
+			float result;
+			try
+			{
+				result = SIM_GasTemperature(cell);
+			}
+			catch (EntryPointNotFoundException)
+			{
+				temperatureUnavailable = true;
+				return false;
+			}
+			catch (DllNotFoundException e)
+			{
+				ReportMissingLibrary(e);
+				return false;
+			}
+			if (result < 0f)
+			{
+				return false;
+			}
+			temperatureK = result;
+			return true;
+		}
+
+		/// <summary>
+		/// Relative humidity of <paramref name="species"/> in a mixture cell: its PARTIAL pressure
+		/// over its saturation pressure at the cell's temperature, <c>p_i / P_sat(T)</c>.
+		/// 1.0 is the dew point: at or above it
+		/// the sim's mixture condensation rains the excess out, so a settled room reads at most
+		/// about 1. This is the number a humidity sensor reads.
+		///
+		/// The partial pressure is the sim's own formula (<see cref="TryComputePressure"/> over the
+		/// one species), the saturation pressure the registry's curve
+		/// (<see cref="MaterialPropertyRegistry.TryGetSaturationPressurePa"/>), and the temperature
+		/// <see cref="TryGetTemperature"/>. A mixture cell that holds none of the species reads 0
+		/// and returns true. False for a cell with no mixture state (a vanilla cell has no
+		/// humidity in this sense: its one gas is all there is), an unregistered species, or an
+		/// older DLL.
+		/// </summary>
+		public static bool TryGetRelativeHumidity(int cell, SimHashes species, out float relativeHumidity)
+		{
+			relativeHumidity = 0f;
+			ushort[] ids = new ushort[MaxSpeciesPerCell];
+			float[] masses = new float[MaxSpeciesPerCell];
+			int count = ReadComposition(cell, ids, masses);
+			if (count <= 0 || !TryGetTemperature(cell, out float temperatureK) || temperatureK <= 0f)
+			{
+				return false;
+			}
+			if (!MaterialPropertyRegistry.TryGetSaturationPressurePa(species, temperatureK, out float saturationPa)
+				|| saturationPa <= 0f)
+			{
+				return false;
+			}
+			for (int i = 0; i < count; i++)
+			{
+				int idx = ids[i];
+				if (idx < 0 || idx >= ElementLoader.elements.Count || ElementLoader.elements[idx].id != species)
+				{
+					continue;
+				}
+				if (!TryComputePressure(new[] { idx }, new[] { masses[i] }, temperatureK,
+					PipeNetworkFacade.LiveCellVolumeM3, out float partialPa))
+				{
+					return false;
+				}
+				relativeHumidity = partialPa / saturationPa;
+				return true;
+			}
 			return true;
 		}
 
@@ -1120,15 +1404,22 @@ namespace OniFramework
 		/// needing pooled-read logic of their own -- a plain single-tile
 		/// <c>ConduitFlow.GetContents</c> already returns the right answer once this has run.
 		///
-		/// Mixed-species networks (two different elements meeting mid-run with no valve
-		/// isolating them) are a known, named simplification: this keeps whichever element it
-		/// finds first and folds every other species' mass into that one rather than modeling a
-		/// real multi-species pipe mixture -- real vanilla conduits are already
-		/// single-element-per-tile (<c>ConduitFlow.AddElement</c> itself refuses a second
-		/// element), so a mixed network already can't happen through this mod's own dispense
-		/// path; only a save/scenario built by hand with pre-existing mixed contents could hit
-		/// this simplification, and even then it disappears (one element `remains) after this
-		/// runs once. Disease tracking is dropped for redistributed tiles, a known limitation.
+		/// One temperature per network matches Stationeers: its <c>AtmosphericsNetwork</c> holds
+		/// ONE <c>Atmosphere</c> per <c>PipeNetwork</c>, and each segment exchanges heat with its
+		/// own grid into that one state. The levelling handles three cases:
+		///
+		///   MIXED SPECIES. A conduit tile holds one element, so ONI cannot hold Stationeers'
+		///      mixture in one tile: a network carrying two species is handed back to vanilla's own
+		///      per-tile mover, untouched, until it carries one species again. See
+		///      <see cref="MixedNetworkReleases"/>.
+		///   GERMS. Germs ride the mass: one disease is spread evenly and exactly (integer
+		///      remainders to the first tiles); two diseases meeting are folded with Klei's own
+		///      <c>SimUtil.CalculateFinalDiseaseInfo</c>, the rule <c>ConduitFlow.UpdateConduit</c>
+		///      applies when two packets merge. See <see cref="DiseaseMerges"/>.
+		///   RELEASE. A managed cell holds a LEASE of <see cref="ManagedLeaseSeconds"/> of game
+		///      time, renewed by every levelling; the prune drops a cell whose lease ran out, and
+		///      the run policy this class set on it is withdrawn with it. A consumer must call the
+		///      prune periodically for a line nobody levels any more to come back (Mod 1 does, at 1 Hz).
 		/// </summary>
 		/// <summary>
 		/// Every cell <see cref="EqualizePipeNetwork"/> has ever redistributed -- the set a
@@ -1140,10 +1431,50 @@ namespace OniFramework
 		/// read it without a second copy of the flood-fill.
 		///
 		/// Expiry: <see cref="PruneManagedConduitCells"/> removes a cell once its pipe is
-		/// actually gone, called automatically at the top of <see cref="EqualizePipeNetwork"/>
-		/// so the set self-cleans on the same cadence the mechanic already polls at.
+		/// actually gone OR its lease (<see cref="ManagedLeaseSeconds"/>) has run out --
+		/// nothing has levelled it lately, so nothing manages it and vanilla's mover must have it
+		/// back. Called at the top of <see cref="EqualizePipeNetwork"/>; a consumer also calls it
+		/// on its own cadence so a line whose last tank is gone is released.
 		/// </summary>
 		public static readonly HashSet<int> ManagedConduitCells = new HashSet<int>();
+
+		/// <summary>
+		/// How long, in seconds of GAME time, a cell stays in <see cref="ManagedConduitCells"/> /
+		/// <see cref="ManagedLiquidConduitCells"/> after the last levelling that covered it.
+		/// Five seconds is five of Mod 1's 1 s gas-tank ticks and twenty-five of
+		/// its 0.2 s liquid-tank ticks, so a line its tank still levels never lapses, and a line
+		/// whose tank is gone is back on vanilla's mover within ~6 s (lease plus one 1 Hz prune).
+		/// A clock that went BACKWARDS (a save loaded) lapses every lease.
+		/// </summary>
+		public static float ManagedLeaseSeconds = 5f;
+
+		/// <summary>Networks a levelling found carrying more than one element and handed back to
+		/// vanilla's own mover instead of levelling. Cumulative for the
+		/// session.</summary>
+		public static int MixedNetworkReleases { get; private set; }
+
+		/// <summary>Times a levelling met two different diseases on one network and folded them
+		/// with Klei's <c>SimUtil.CalculateFinalDiseaseInfo</c> -- the one
+		/// place the germ count is not conserved exactly, by vanilla's own merge rule. Cumulative
+		/// for the session.</summary>
+		public static int DiseaseMerges { get; private set; }
+
+		/// <summary>Managed cells the prune released because their lease ran out,
+		/// as opposed to because their conduit was gone. Cumulative for the
+		/// session.</summary>
+		public static int ManagedLeasesExpired { get; private set; }
+
+		private static readonly Dictionary<int, float> gasLease = new Dictionary<int, float>();
+		private static readonly Dictionary<int, float> liquidLease = new Dictionary<int, float>();
+
+		// Start cells this class stored a ManagedRunPolicy on, with the flags it stored, so the
+		// prune withdraws exactly those -- and only while the cell still holds what this class put
+		// there. SimConduitNetworks keys policies by CELL, so another mod's policy on the same cell
+		// is indistinguishable by key alone: compared, never assumed.
+		private static readonly Dictionary<int, ConduitNetworkPolicy> gasPolicyCells =
+			new Dictionary<int, ConduitNetworkPolicy>();
+		private static readonly Dictionary<int, ConduitNetworkPolicy> liquidPolicyCells =
+			new Dictionary<int, ConduitNetworkPolicy>();
 
 		/// <summary>
 		/// What the sim should do, of its own accord, to every run under this framework's
@@ -1174,7 +1505,45 @@ namespace OniFramework
 			{
 				return;
 			}
-			SimConduitNetworks.SetPolicy(startCell, contentType, ManagedRunPolicy, ManagedRunMixFraction);
+			// Never overwrite a policy someone else stored on this exact cell (SetPolicy replaces
+			// the cell's entry). Their run still gets their flags, and SetPolicy ORs every cell of a
+			// run, so this class's flags still apply wherever another of its start cells sits.
+			Dictionary<int, ConduitNetworkPolicy> ours =
+				contentType == PipeContentType.Liquid ? liquidPolicyCells : gasPolicyCells;
+			ConduitNetworkPolicy stored = SimConduitNetworks.PolicyStoredAt(startCell, contentType);
+			ConduitNetworkPolicy mine;
+			bool isMine = ours.TryGetValue(startCell, out mine) && mine == stored;
+			if (stored != ConduitNetworkPolicy.None && !isMine)
+			{
+				ours.Remove(startCell);
+				ForeignPolicyCellsSkipped++;
+				return;
+			}
+			if (SimConduitNetworks.SetPolicy(startCell, contentType, ManagedRunPolicy, ManagedRunMixFraction))
+			{
+				ours[startCell] = ManagedRunPolicy;
+			}
+		}
+
+		/// <summary>Times <see cref="ApplyManagedRunPolicy"/> found a policy it did not store on its
+		/// start cell and left it alone. Cumulative for the session.</summary>
+		public static int ForeignPolicyCellsSkipped { get; private set; }
+
+		/// <summary>Withdraws the run policy this class stored on <paramref name="cell"/>, if the
+		/// cell still holds exactly that; a policy another caller has since stored there stays.</summary>
+		private static void WithdrawOurPolicy(Dictionary<int, ConduitNetworkPolicy> ours, int cell,
+			PipeContentType type)
+		{
+			ConduitNetworkPolicy mine;
+			if (!ours.TryGetValue(cell, out mine))
+			{
+				return;
+			}
+			ours.Remove(cell);
+			if (SimConduitNetworks.PolicyStoredAt(cell, type) == mine)
+			{
+				SimConduitNetworks.ClearPolicy(cell, type);
+			}
 		}
 
 		/// <summary>
@@ -1188,91 +1557,12 @@ namespace OniFramework
 		/// </summary>
 		public static void PruneManagedConduitCells()
 		{
-			if (ManagedConduitCells.Count == 0)
-			{
-				return;
-			}
-			List<int> stale = null;
-			foreach (int cell in ManagedConduitCells)
-			{
-				if (!Grid.IsValidCell(cell) || Grid.Objects[cell, (int)ObjectLayer.GasConduit] == null)
-				{
-					(stale ?? (stale = new List<int>())).Add(cell);
-				}
-			}
-			if (stale != null)
-			{
-				for (int i = 0; i < stale.Count; i++)
-				{
-					ManagedConduitCells.Remove(stale[i]);
-				}
-			}
+			PruneManaged(gas: true);
 		}
 
 		public static void EqualizePipeNetwork(int startCell)
 		{
-			PruneManagedConduitCells();
-			List<int> cells = FloodFillPipeNetwork(startCell);
-			if (cells.Count == 0)
-			{
-				return;
-			}
-
-			for (int i = 0; i < cells.Count; i++)
-			{
-				ManagedConduitCells.Add(cells[i]);
-			}
-			ApplyManagedRunPolicy(startCell, PipeContentType.Gas);
-
-			ConduitFlow gasFlow = Game.Instance.gasConduitFlow;
-			float totalMass = 0f;
-			float weightedTempSum = 0f;
-			SimHashes element = SimHashes.Vacuum;
-
-			for (int i = 0; i < cells.Count; i++)
-			{
-				ConduitFlow.ConduitContents contents = gasFlow.GetContents(cells[i]);
-				if (contents.mass <= 0f)
-				{
-					continue;
-				}
-				totalMass += contents.mass;
-				weightedTempSum += contents.mass * contents.temperature;
-				if (element == SimHashes.Vacuum)
-				{
-					element = contents.element;
-				}
-			}
-
-			if (totalMass <= 0f)
-			{
-				return;
-			}
-
-			float avgTemp = weightedTempSum / totalMass;
-			float perTile = totalMass / cells.Count;
-
-			// See NegligibleTileMassKg. An even share this small is float dust, and dust in a
-			// conduit tile reads as "occupied" to every vanilla consumer that asks. Park the
-			// whole remainder on one tile -- nothing is destroyed -- and leave the others
-			// genuinely empty.
-			if (perTile < NegligibleTileMassKg)
-			{
-				gasFlow.SetContents(cells[0],
-					new ConduitFlow.ConduitContents(element, totalMass, avgTemp, byte.MaxValue, 0));
-				for (int i = 1; i < cells.Count; i++)
-				{
-					gasFlow.SetContents(cells[i], ConduitFlow.ConduitContents.Empty);
-				}
-
-				return;
-			}
-
-			var shared = new ConduitFlow.ConduitContents(element, perTile, avgTemp, byte.MaxValue, 0);
-			for (int i = 0; i < cells.Count; i++)
-			{
-				gasFlow.SetContents(cells[i], shared);
-			}
+			LevelNetwork(startCell, gas: true);
 		}
 
 		[DllImport("SimDLL")]
@@ -1424,29 +1714,11 @@ namespace OniFramework
 
 		/// <summary>
 		/// Liquid counterpart to <see cref="PruneManagedConduitCells"/> -- removes any cell whose
-		/// liquid conduit is gone.
+		/// liquid conduit is gone or whose lease has run out.
 		/// </summary>
 		public static void PruneManagedLiquidConduitCells()
 		{
-			if (ManagedLiquidConduitCells.Count == 0)
-			{
-				return;
-			}
-			List<int> stale = null;
-			foreach (int cell in ManagedLiquidConduitCells)
-			{
-				if (!Grid.IsValidCell(cell) || Grid.Objects[cell, (int)ObjectLayer.LiquidConduit] == null)
-				{
-					(stale ?? (stale = new List<int>())).Add(cell);
-				}
-			}
-			if (stale != null)
-			{
-				for (int i = 0; i < stale.Count; i++)
-				{
-					ManagedLiquidConduitCells.Remove(stale[i]);
-				}
-			}
+			PruneManaged(gas: false);
 		}
 
 		/// <summary>
@@ -1535,102 +1807,801 @@ namespace OniFramework
 
 		public static void EqualizeLiquidNetwork(int startCell)
 		{
-			PruneManagedLiquidConduitCells();
-			List<int> cells = FloodFillLiquidNetwork(startCell);
+			LevelNetwork(startCell, gas: false);
+		}
+
+		/// <summary>
+		/// The one levelling both <see cref="EqualizePipeNetwork"/> and
+		/// <see cref="EqualizeLiquidNetwork"/> perform (one copy, so each fix is written once):
+		/// flood the network out from
+		/// <paramref name="startCell"/>, and unless it carries more than one element, write every
+		/// tile the network's mean mass, its mass-weighted temperature and an even share of its
+		/// germs. The liquid side also moves Layer E1's dissolved cargo with the mass, and both
+		/// check that the levelling conserved mass.
+		/// </summary>
+		private static void LevelNetwork(int startCell, bool gas)
+		{
+			HashSet<int> managed = gas ? ManagedConduitCells : ManagedLiquidConduitCells;
+			PruneManaged(gas);
+			List<int> cells = gas ? FloodFillPipeNetwork(startCell) : FloodFillLiquidNetwork(startCell);
 			if (cells.Count == 0)
 			{
 				return;
 			}
 
-			for (int i = 0; i < cells.Count; i++)
-			{
-				ManagedLiquidConduitCells.Add(cells[i]);
-			}
-			ApplyManagedRunPolicy(startCell, PipeContentType.Liquid);
-
-			ConduitFlow liquidFlow = Game.Instance.liquidConduitFlow;
+			ConduitFlow flow = gas ? Game.Instance.gasConduitFlow : Game.Instance.liquidConduitFlow;
 
 			float totalMass = 0f;
 			float weightedTempSum = 0f;
 			SimHashes element = SimHashes.Vacuum;
+			byte diseaseIdx = byte.MaxValue;
+			long diseaseCount = 0;
+			bool merged = false;
 
 			for (int i = 0; i < cells.Count; i++)
 			{
-				ConduitFlow.ConduitContents contents = liquidFlow.GetContents(cells[i]);
+				ConduitFlow.ConduitContents contents = flow.GetContents(cells[i]);
 				if (contents.mass <= 0f)
 				{
 					continue;
 				}
-				totalMass += contents.mass;
-				weightedTempSum += contents.mass * contents.temperature;
 				if (element == SimHashes.Vacuum)
 				{
 					element = contents.element;
 				}
+				else if (contents.element != element)
+				{
+					// A second species on a GAS run: level it as one mixture, species by tile (fw
+					// 0.107, LevelGasRun). Only a run with more species than tiles cannot be.
+					if (gas && LevelGasRun(cells, flow, startCell, SimHashes.Vacuum, 0f, 0f, 0f, null, out float unused))
+					{
+						return;
+					}
+					// D1. A second species: hand the whole network back to vanilla untouched.
+					ReleaseNetwork(cells, gas);
+					MixedNetworkReleases++;
+					if (!reportedMixedRelease)
+					{
+						reportedMixedRelease = true;
+						FrameworkLog.Info(string.Format(
+							"GasMixtureFacade: a managed {0} network ({1} cell(s), from cell {2}) carries "
+							+ "both {3} and {4}; levelling it would convert one into the other, so it is "
+							+ "left to vanilla's per-tile mover until it carries one element. Reported once "
+							+ "per session; MixedNetworkReleases counts every time.",
+							gas ? "gas" : "liquid", cells.Count, startCell, element, contents.element));
+					}
+					return;
+				}
+				totalMass += contents.mass;
+				weightedTempSum += contents.mass * contents.temperature;
+				merged |= FoldDisease(ref diseaseIdx, ref diseaseCount, contents.diseaseIdx, contents.diseaseCount);
 			}
+
+			float now = GameClock.Instance != null ? GameClock.Instance.GetTime() : -1f;
+			Dictionary<int, float> lease = gas ? gasLease : liquidLease;
+			for (int i = 0; i < cells.Count; i++)
+			{
+				managed.Add(cells[i]);
+				lease[cells[i]] = now;
+			}
+			ApplyManagedRunPolicy(startCell, gas ? PipeContentType.Gas : PipeContentType.Liquid);
 
 			if (totalMass <= 0f)
 			{
 				return;
 			}
+			if (diseaseCount <= 0)
+			{
+				diseaseIdx = byte.MaxValue;
+				diseaseCount = 0;
+			}
 
 			float avgTemp = weightedTempSum / totalMass;
 			float perTile = totalMass / cells.Count;
 
-			// See NegligibleTileMassKg -- this is the case that found the bug, on this very
-			// network: the Water Sieve's output tile left holding 1.027761E-24 kg.
+			// See NegligibleTileMassKg -- the case that found the bug: a Water Sieve's output tile
+			// left holding 1.027761E-24 kg. Park the whole remainder, and every germ on it, on one
+			// tile -- nothing is destroyed -- and leave the others genuinely empty.
 			if (perTile < NegligibleTileMassKg)
 			{
-				liquidFlow.SetContents(cells[0],
-					new ConduitFlow.ConduitContents(element, totalMass, avgTemp, byte.MaxValue, 0));
+				flow.SetContents(cells[0], new ConduitFlow.ConduitContents(element, totalMass, avgTemp,
+					diseaseIdx, (int)System.Math.Min(diseaseCount, int.MaxValue)));
 				for (int i = 1; i < cells.Count; i++)
 				{
-					liquidFlow.SetContents(cells[i], ConduitFlow.ConduitContents.Empty);
+					flow.SetContents(cells[i], ConduitFlow.ConduitContents.Empty);
 				}
 
 				// Dissolved cargo rides the mass, so it goes where the mass just went. Without this the
 				// network's whole liquid ends up on one tile and its dissolved gas stays spread
 				// over tiles that are now empty -- where the next thing to touch them releases it.
-				DissolvedCargo.ConduitConsolidate(cells, cells[0]);
+				if (!gas)
+				{
+					DissolvedCargo.ConduitConsolidate(cells, cells[0]);
+					LevelTrappedStore(cells, startCell);
+				}
 				return;
 			}
 
-			var shared = new ConduitFlow.ConduitContents(element, perTile, avgTemp, byte.MaxValue, 0);
 			for (int i = 0; i < cells.Count; i++)
 			{
-				liquidFlow.SetContents(cells[i], shared);
+				flow.SetContents(cells[i], new ConduitFlow.ConduitContents(element, perTile, avgTemp,
+					diseaseIdx, DiseaseShare(diseaseCount, cells.Count, i)));
 			}
 
 			// Same reason as the consolidate branch above, and the same rule: equal masses carry
 			// equal cargo. This method levels a network in one pass rather than moving tile to
 			// tile, so there are no pairwise moves for the dissolved-cargo transfer patches to mirror -- it
 			// has to be told. Inert when nothing dissolved is in the network.
-			DissolvedCargo.ConduitSpreadEven(cells);
+			if (!gas)
+			{
+				DissolvedCargo.ConduitSpreadEven(cells);
+				LevelTrappedStore(cells, startCell);
+			}
 
 			// INVARIANT CHECK. "Spreading a network's mass evenly over its tiles does not change
 			// the total" is a real invariant and cheap to check, and because a silent violation
-			// here would surface far downstream as physics. It reports ONCE per session: this
-			// runs per network per tick, so a persistent violation would otherwise write
-			// thousands of identical lines and bury whatever else the log was going to say.
+			// here would surface far downstream as physics. It covers the gas side
+			// and the germs too (exact unless two diseases were folded, which is vanilla's own
+			// lossy merge rule). It reports ONCE per session: this runs per network per tick, so a
+			// persistent violation would otherwise write thousands of identical lines and bury
+			// whatever else the log was going to say.
 			float after = 0f;
+			long germsAfter = 0;
 			for (int i = 0; i < cells.Count; i++)
 			{
-				after += liquidFlow.GetContents(cells[i]).mass;
+				ConduitFlow.ConduitContents written = flow.GetContents(cells[i]);
+				after += written.mass;
+				germsAfter += written.diseaseCount;
 			}
+			bool massLost = System.Math.Abs(after - totalMass) > 1e-3f;
+			bool germsLost = !merged && diseaseCount <= int.MaxValue && germsAfter != diseaseCount;
+			if ((massLost || germsLost) && !reportedEqualizeLoss)
+			{
+				reportedEqualizeLoss = true;
+				FrameworkLog.Error(string.Format(
+					"{0} LOST {1} IN PLACE: {2} cell(s), {3:F4} kg in, {4:F4} kg out, delta {5:F4} kg, "
+					+ "perTile {6:F6}, element {7}, avgTemp {8:F2} K, germs {9} in, {10} out. Reported "
+					+ "once per session.",
+					gas ? "EqualizePipeNetwork" : "EqualizeLiquidNetwork", massLost ? "MASS" : "GERMS",
+					cells.Count, totalMass, after, after - totalMass, perTile, element, avgTemp,
+					diseaseCount, germsAfter));
+			}
+		}
+
+		// ------------------------------------------------------------------ mixed gas runs
+
+		/// <summary>One species taken out of, or described in, a gas run.</summary>
+		public struct GasParcel
+		{
+			public SimHashes Element;
+			public float MassKg;
+			public float TemperatureK;
+		}
+
+		/// <summary>Gas runs levelled as a mixture of more than one species. Cumulative
+		/// for the session.</summary>
+		public static int MixedRunsLevelled { get; private set; }
+
+		/// <summary>
+		/// Puts <paramref name="massKg"/> of <paramref name="element"/> into the gas run through
+		/// <paramref name="cell"/> and levels the run as ONE ATMOSPHERE, whatever else it carries:
+		/// Stationeers' <c>Atmosphere.Add</c> into a network's one <c>GasMixture</c>. Returns the mass
+		/// accepted, which a full run (every tile at the conduit cap) limits. Unlike
+		/// <c>ConduitFlow.AddElement</c> it never refuses a species because the tile under the port
+		/// holds another. Makes the run managed, as <see cref="EqualizePipeNetwork"/> does, and counts
+		/// as port traffic at <paramref name="cell"/> for <see cref="PipeFlowField"/>.
+		/// </summary>
+		public static float AddToGasRun(int cell, SimHashes element, float massKg, float temperatureK)
+		{
+			if (massKg <= 0f || temperatureK <= 0f || Game.Instance == null)
+			{
+				return 0f;
+			}
+			List<int> cells = FloodFillPipeNetwork(cell);
+			if (cells.Count == 0)
+			{
+				return 0f;
+			}
+			PruneManaged(true);
+			LevelGasRun(cells, Game.Instance.gasConduitFlow, cell, element, massKg, temperatureK, 0f, null,
+				out float accepted);
+			return accepted;
+		}
+
+		/// <summary>
+		/// Takes <paramref name="moles"/> out of the gas run through <paramref name="cell"/> IN
+		/// PROPORTION TO ITS COMPOSITION, at the run's one temperature, and levels what is left:
+		/// Stationeers' <c>GasMixture.Remove(MoleQuantity, MatterState)</c>. What came out is
+		/// appended to <paramref name="removed"/>, one parcel per species. Returns the moles removed
+		/// (less than asked when the run holds less). Counts as port traffic at <paramref name="cell"/>.
+		/// </summary>
+		public static float RemoveFromGasRun(int cell, float moles, List<GasParcel> removed)
+		{
+			if (moles <= 0f || removed == null || Game.Instance == null)
+			{
+				return 0f;
+			}
+			List<int> cells = FloodFillPipeNetwork(cell);
+			if (cells.Count == 0)
+			{
+				return 0f;
+			}
+			PruneManaged(true);
+			ConduitFlow flow = Game.Instance.gasConduitFlow;
+			float totalMoles = 0f;
+			for (int i = 0; i < cells.Count; i++)
+			{
+				ConduitFlow.ConduitContents c = flow.GetContents(cells[i]);
+				if (c.mass > 0f)
+				{
+					int idx = ElementLoader.GetElementIndex(c.element);
+					if (idx >= 0)
+					{
+						totalMoles += PipeNetworkFacade.MolesOf(idx, c.mass);
+					}
+				}
+			}
+			if (totalMoles <= 0f)
+			{
+				return 0f;
+			}
+			float fraction = Mathf.Min(1f, moles / totalMoles);
+			int before = removed.Count;
+			if (!LevelGasRun(cells, flow, cell, SimHashes.Vacuum, 0f, 0f, fraction, removed, out float unused))
+			{
+				return 0f;
+			}
+			return removed.Count > before ? fraction * totalMoles : 0f;
+		}
+
+		private static readonly List<SimHashes> runSpecies = new List<SimHashes>();
+		private static readonly List<float> runMass = new List<float>();
+		private static readonly List<float> runHeat = new List<float>();
+		private static int[] runTiles = new int[0];
+		private static float[] runWeight = new float[0];
+		private static int[] runOrder = new int[0];
+		private static int runRotation;
+		private static Func<ConduitFlow, float> maxMassOf;
+
+		private static float ConduitMaxMass(ConduitFlow flow)
+		{
+			if (maxMassOf == null)
+			{
+				AccessTools.FieldRef<ConduitFlow, float> field = AccessTools.FieldRefAccess<ConduitFlow, float>("MaxMass");
+				maxMassOf = f => field(f);
+			}
+			return maxMassOf(flow);
+		}
+
+		private static int SpeciesSlot(SimHashes element)
+		{
+			int slot = runSpecies.IndexOf(element);
+			if (slot < 0)
+			{
+				runSpecies.Add(element);
+				runMass.Add(0f);
+				runHeat.Add(0f);
+				slot = runSpecies.Count - 1;
+			}
+			return slot;
+		}
+
+		/// <summary>
+		/// ONE ATMOSPHERE PER GAS RUN, SPECIES BY TILE (an airlock's pipe carries real air, so it has
+		/// to stay promoted as a mixture).
+		///
+		/// Stationeers holds a pipe network as ONE <c>GasMixture</c> at one temperature
+		/// (<c>AtmosphericsNetwork</c>). An ONI conduit tile holds one element, so the mixture is
+		/// written across the run's tiles instead: each species gets tiles in proportion to its
+		/// mass (at least one each), every tile of a species holds an equal share of it, and every
+		/// tile is at the run's one temperature (heat-capacity weighted, so energy is conserved).
+		/// The tiles are interleaved (smooth weighted round robin), and the pattern turns by one
+		/// tile per levelling, so a VANILLA consumer drawing from a fixed tile takes each species
+		/// over time in proportion to the run's composition, as Stationeers' proportional
+		/// <c>Remove</c> would. Totals per species are exact, and the readers that already
+		/// aggregate a run (<see cref="PipeNetworkFacade.TryReadNetwork"/>, the native run
+		/// aggregate) see the whole mixture. Vanilla saves the tiles, so the mixture saves with
+		/// no new serialized state.
+		///
+		/// Optionally adds one parcel (<paramref name="addElement"/>, capped by the run's room)
+		/// and removes <paramref name="removeFraction"/> of every species into
+		/// <paramref name="removed"/>, before writing. Returns false, writing nothing, when the
+		/// run would carry more species than it has tiles.
+		/// </summary>
+		private static bool LevelGasRun(List<int> cells, ConduitFlow flow, int startCell, SimHashes addElement,
+			float addKg, float addTemperatureK, float removeFraction, List<GasParcel> removed, out float accepted)
+		{
+			accepted = 0f;
+			int n = cells.Count;
+			runSpecies.Clear();
+			runMass.Clear();
+			runHeat.Clear();
+			byte diseaseIdx = byte.MaxValue;
+			long diseaseCount = 0;
+			bool merged = false;
+			float totalBefore = 0f;
+			for (int i = 0; i < n; i++)
+			{
+				ConduitFlow.ConduitContents c = flow.GetContents(cells[i]);
+				if (c.mass <= 0f)
+				{
+					continue;
+				}
+				Element el = ElementLoader.FindElementByHash(c.element);
+				float cp = el != null ? el.specificHeatCapacity : 1f;
+				int slot = SpeciesSlot(c.element);
+				runMass[slot] += c.mass;
+				runHeat[slot] += c.mass * cp * c.temperature;
+				totalBefore += c.mass;
+				merged |= FoldDisease(ref diseaseIdx, ref diseaseCount, c.diseaseIdx, c.diseaseCount);
+			}
+
+			if (addKg > 0f && addElement != SimHashes.Vacuum)
+			{
+				bool newSpecies = runSpecies.IndexOf(addElement) < 0;
+				int speciesAfter = runSpecies.Count + (newSpecies ? 1 : 0);
+				// Room left: a species' tiles are at most its share rounded down, so leave one
+				// tile's worth per species for the rounding.
+				float room = ConduitMaxMass(flow) * Mathf.Max(0, n - speciesAfter) - totalBefore;
+				if (speciesAfter <= n && room > 0f)
+				{
+					accepted = Mathf.Min(addKg, room);
+					Element el = ElementLoader.FindElementByHash(addElement);
+					float cp = el != null ? el.specificHeatCapacity : 1f;
+					int slot = SpeciesSlot(addElement);
+					runMass[slot] += accepted;
+					runHeat[slot] += accepted * cp * addTemperatureK;
+				}
+			}
+
+			int species = runSpecies.Count;
+			if (species > n)
+			{
+				return false;
+			}
+
+			float totalMass = 0f;
+			float heat = 0f;
+			float heatCapacity = 0f;
+			for (int s = 0; s < species; s++)
+			{
+				Element el = ElementLoader.FindElementByHash(runSpecies[s]);
+				float cp = el != null ? el.specificHeatCapacity : 1f;
+				totalMass += runMass[s];
+				heat += runHeat[s];
+				heatCapacity += runMass[s] * cp;
+			}
+			float temperatureK = heatCapacity > 0f ? heat / heatCapacity : addTemperatureK;
+			temperatureK = Mathf.Max(temperatureK, 1f);
+
+			if (removeFraction > 0f && removed != null)
+			{
+				float removedKg = 0f;
+				for (int s = 0; s < species; s++)
+				{
+					float kg = runMass[s] * removeFraction;
+					if (kg <= 0f)
+					{
+						continue;
+					}
+					runMass[s] -= kg;
+					removedKg += kg;
+					removed.Add(new GasParcel { Element = runSpecies[s], MassKg = kg, TemperatureK = temperatureK });
+				}
+				if (removedKg > 0f && totalMass > 0f)
+				{
+					long germsOut = (long)(diseaseCount * (double)(removedKg / totalMass));
+					diseaseCount -= germsOut;
+				}
+				totalMass -= removedKg;
+				PipeFlowField.RecordPortTraffic(flow, startCell, -removedKg, species > 0 ? runSpecies[0] : SimHashes.Vacuum);
+			}
+			if (accepted > 0f)
+			{
+				PipeFlowField.RecordPortTraffic(flow, startCell, accepted, addElement);
+			}
+
+			// Tiles per species: largest remainder of the mass share, at least one each.
+			if (runTiles.Length < species)
+			{
+				runTiles = new int[species];
+				runWeight = new float[species];
+			}
+			int live = 0;
+			for (int s = 0; s < species; s++)
+			{
+				live += runMass[s] > 0f ? 1 : 0;
+			}
+			int given = 0;
+			for (int s = 0; s < species; s++)
+			{
+				if (runMass[s] <= 0f)
+				{
+					runTiles[s] = 0;
+					runWeight[s] = 0f;
+					continue;
+				}
+				float exact = totalMass > 0f ? n * runMass[s] / totalMass : 0f;
+				runTiles[s] = Mathf.Max(1, Mathf.FloorToInt(exact));
+				runWeight[s] = exact - Mathf.FloorToInt(exact);
+				given += runTiles[s];
+			}
+			while (live > 0 && given < n)
+			{
+				int best = -1;
+				for (int s = 0; s < species; s++)
+				{
+					if (runMass[s] > 0f && (best < 0 || runWeight[s] > runWeight[best]))
+					{
+						best = s;
+					}
+				}
+				runTiles[best]++;
+				runWeight[best] -= 1f;
+				given++;
+			}
+			while (given > n)
+			{
+				int most = 0;
+				for (int s = 1; s < species; s++)
+				{
+					if (runTiles[s] > runTiles[most])
+					{
+						most = s;
+					}
+				}
+				runTiles[most]--;
+				given--;
+			}
+
+			// Interleave (smooth weighted round robin), then turn the pattern one tile.
+			if (runOrder.Length < n)
+			{
+				runOrder = new int[n];
+			}
+			for (int s = 0; s < species; s++)
+			{
+				runWeight[s] = 0f;
+			}
+			for (int k = 0; k < n; k++)
+			{
+				int pick = -1;
+				for (int s = 0; s < species; s++)
+				{
+					if (runTiles[s] <= 0)
+					{
+						continue;
+					}
+					runWeight[s] += runTiles[s];
+					if (pick < 0 || runWeight[s] > runWeight[pick])
+					{
+						pick = s;
+					}
+				}
+				if (pick >= 0)
+				{
+					runWeight[pick] -= n;
+				}
+				runOrder[k] = pick;
+			}
+			runRotation = (runRotation + 1) & 0x3fffffff;
+			int turn = runRotation % n;
+
+			if (diseaseCount <= 0)
+			{
+				diseaseIdx = byte.MaxValue;
+				diseaseCount = 0;
+			}
+			float after = 0f;
+			for (int k = 0; k < n; k++)
+			{
+				int s = runOrder[(k + turn) % n];
+				ConduitFlow.ConduitContents written = ConduitFlow.ConduitContents.Empty;
+				if (s >= 0 && runTiles[s] > 0 && runMass[s] > 0f)
+				{
+					written = new ConduitFlow.ConduitContents(runSpecies[s], runMass[s] / runTiles[s], temperatureK,
+						diseaseIdx, DiseaseShare(diseaseCount, n, k));
+				}
+				flow.SetContents(cells[k], written);
+				after += written.mass;
+			}
+
+			HashSet<int> managed = ManagedConduitCells;
+			float now = GameClock.Instance != null ? GameClock.Instance.GetTime() : -1f;
+			for (int i = 0; i < n; i++)
+			{
+				managed.Add(cells[i]);
+				gasLease[cells[i]] = now;
+			}
+			ApplyManagedRunPolicy(startCell, PipeContentType.Gas);
+			if (live > 1)
+			{
+				MixedRunsLevelled++;
+			}
+
 			if (System.Math.Abs(after - totalMass) > 1e-3f && !reportedEqualizeLoss)
 			{
 				reportedEqualizeLoss = true;
 				FrameworkLog.Error(string.Format(
-					"EqualizeLiquidNetwork LOST MASS IN PLACE: {0} cell(s), "
-					+ "{1:F4} kg in, {2:F4} kg out, delta {3:F4} kg, perTile {4:F6}, "
-					+ "element {5}, avgTemp {6:F2} K. Reported once per session.",
-					cells.Count, totalMass, after, after - totalMass, perTile, element, avgTemp));
+					"LevelGasRun LOST MASS IN PLACE: {0} cell(s), {1} species, {2:F4} kg expected, {3:F4} kg written. "
+					+ "Reported once per session.", n, species, totalMass, after));
+			}
+			return true;
+		}
+
+		/// <summary>Liquid runs levelled by <see cref="LevelTrappedStore"/> (internal: no new public surface).</summary>
+		internal static long TrappedLevelRuns;
+		/// <summary>Liquid runs whose trapped store held more than one species, left alone.</summary>
+		internal static long TrappedLevelSkippedMixed;
+		/// <summary>Liquid runs whose one trapped species was not a gas (standing liquid or solid), left alone.</summary>
+		internal static long TrappedLevelSkippedNotGas;
+		/// <summary>Liquid runs whose even share would be under <see cref="NegligibleTileMassKg"/>, left alone.</summary>
+		internal static long TrappedLevelSkippedNegligible;
+		private static bool reportedTrappedMixed;
+		private static bool reportedTrappedLoss;
+		private static int[] trappedIdxScratch = new int[0];
+		private static float[] trappedMassScratch = new float[0];
+		private static float[] trappedTempScratch = new float[0];
+		private static float[] trappedShareScratch = new float[0];
+		private static readonly Func<int, bool> IsGasElement = idx => ElementLoader.elements[idx].IsGas;
+
+		/// <summary>
+		/// Levels a managed liquid run's TRAPPED store the way this class levels its contents: every tile
+		/// an equal share of the run's headspace vapour, at one heat-capacity-weighted temperature, mass and
+		/// sum(C*T) conserved (<see cref="TrappedLevelling"/> has the arithmetic and the reason). Written
+		/// through <see cref="PipeMatterFacade.Set"/>, so the native mirror (MirrorTrapped) follows.
+		///
+		/// Left alone, and counted: a store holding more than one species (one species per tile is the
+		/// store's shape, so a mixed run cannot be levelled without converting one into another, the same
+		/// rule as the contents'), a store whose species is not a gas (standing liquid or solid is not
+		/// headspace vapour), and a share under <see cref="NegligibleTileMassKg"/> (it would dust every
+		/// tile with an entry that then claims the tile for its species).
+		///
+		/// Liquid runs only. A gas run's trapped store (liquid standing in a gas line) is NOT levelled:
+		/// open item, no evidence yet.
+		/// </summary>
+		private static void LevelTrappedStore(List<int> cells, int startCell)
+		{
+			int n = cells.Count;
+			if (trappedIdxScratch.Length < n)
+			{
+				trappedIdxScratch = new int[n];
+				trappedMassScratch = new float[n];
+				trappedTempScratch = new float[n];
+				trappedShareScratch = new float[n];
+			}
+			for (int i = 0; i < n; i++)
+			{
+				if (PipeMatterFacade.TryGet(false, cells[i], out PipeMatterFacade.TrappedMatter m) && m.MassKg > 0f)
+				{
+					trappedIdxScratch[i] = m.ElementIdx;
+					trappedMassScratch[i] = m.MassKg;
+					trappedTempScratch[i] = m.TemperatureK;
+				}
+				else
+				{
+					trappedIdxScratch[i] = -1;
+					trappedMassScratch[i] = 0f;
+					trappedTempScratch[i] = 0f;
+				}
+			}
+
+			TrappedLevelling.Outcome outcome = TrappedLevelling.Compute(trappedIdxScratch, trappedMassScratch,
+				trappedTempScratch, n, IsGasElement, NegligibleTileMassKg, trappedShareScratch,
+				out int species, out float levelK, out double massBeforeKg, out double massTempBefore);
+			switch (outcome)
+			{
+				case TrappedLevelling.Outcome.Nothing:
+					return;
+				case TrappedLevelling.Outcome.SkippedMixed:
+					TrappedLevelSkippedMixed++;
+					if (!reportedTrappedMixed)
+					{
+						reportedTrappedMixed = true;
+						FrameworkLog.Info(string.Format(
+							"GasMixtureFacade: a managed liquid network ({0} cell(s), from cell {1}) holds more than "
+							+ "one trapped species; its trapped store is left per tile until it holds one. Reported "
+							+ "once per session.", n, startCell));
+					}
+					return;
+				case TrappedLevelling.Outcome.SkippedNotGas:
+					TrappedLevelSkippedNotGas++;
+					return;
+				case TrappedLevelling.Outcome.SkippedNegligible:
+					TrappedLevelSkippedNegligible++;
+					return;
+			}
+
+			for (int i = 0; i < n; i++)
+			{
+				if (trappedIdxScratch[i] == species && trappedMassScratch[i] == trappedShareScratch[i]
+					&& trappedTempScratch[i] == levelK)
+				{
+					continue;
+				}
+				PipeMatterFacade.Set(false, cells[i], new PipeMatterFacade.TrappedMatter
+				{
+					ElementIdx = species,
+					MassKg = trappedShareScratch[i],
+					TemperatureK = levelK,
+				});
+			}
+			TrappedLevelRuns++;
+
+			// The same once-per-session invariant check as the contents' below: what was written must add
+			// back to what was read, mass and sum(m*T) (one species, so sum(C*T) up to its constant c).
+			double massAfterKg = 0.0;
+			double massTempAfter = 0.0;
+			for (int i = 0; i < n; i++)
+			{
+				if (PipeMatterFacade.TryGet(false, cells[i], out PipeMatterFacade.TrappedMatter w) && w.MassKg > 0f)
+				{
+					massAfterKg += w.MassKg;
+					massTempAfter += (double)w.MassKg * w.TemperatureK;
+				}
+			}
+			double massTolKg = System.Math.Max(1e-9, massBeforeKg * 1e-6);
+			double massTempTol = System.Math.Max(1e-6, massTempBefore * 1e-6);
+			if ((System.Math.Abs(massAfterKg - massBeforeKg) > massTolKg
+					|| System.Math.Abs(massTempAfter - massTempBefore) > massTempTol)
+				&& !reportedTrappedLoss)
+			{
+				reportedTrappedLoss = true;
+				FrameworkLog.Error(string.Format(
+					"LevelTrappedStore did not conserve: {0} cell(s) from cell {1}, element {2}, mass {3:G9} -> {4:G9} kg, "
+					+ "sum(m*T) {5:G9} -> {6:G9} kg*K, level {7:F4} K. Reported once per session.",
+					n, startCell, species, massBeforeKg, massAfterKg, massTempBefore, massTempAfter, levelK));
 			}
 		}
 
-		/// <summary>Set once the mass-conservation check above has reported, so a persistent
-		/// violation states itself rather than repeating per network per tick.</summary>
+		/// <summary>
+		/// Adds one tile's germs to the network's running total. One disease sums exactly; a
+		/// second, different disease is folded with Klei's own merge rule
+		/// (<c>SimUtil.CalculateFinalDiseaseInfo</c>: the stronger by strength x count survives,
+		/// less what the weaker cancels), exactly what <c>ConduitFlow.UpdateConduit</c> does when
+		/// two packets carrying different germs merge in one tile. Returns true when it folded.
+		/// </summary>
+		private static bool FoldDisease(ref byte idx, ref long count, byte addIdx, int addCount)
+		{
+			if (addIdx == byte.MaxValue || addCount <= 0)
+			{
+				return false;
+			}
+			if (idx == byte.MaxValue || count <= 0)
+			{
+				idx = addIdx;
+				count = addCount;
+				return false;
+			}
+			if (addIdx == idx)
+			{
+				count += addCount;
+				return false;
+			}
+			Klei.SimUtil.DiseaseInfo folded = Klei.SimUtil.CalculateFinalDiseaseInfo(idx,
+				(int)System.Math.Min(count, int.MaxValue), addIdx, addCount);
+			idx = folded.idx;
+			count = folded.count;
+			DiseaseMerges++;
+			return true;
+		}
+
+		/// <summary>Tile <paramref name="i"/>'s share of <paramref name="total"/> germs spread over
+		/// <paramref name="n"/> tiles: the integer quotient, plus one for each of the first
+		/// <c>total mod n</c> tiles, so the shares sum to exactly <paramref name="total"/>.</summary>
+		private static int DiseaseShare(long total, int n, int i)
+		{
+			if (total <= 0 || n <= 0)
+			{
+				return 0;
+			}
+			long share = total / n + (i < total % n ? 1 : 0);
+			return (int)System.Math.Min(share, int.MaxValue);
+		}
+
+		/// <summary>
+		/// Takes every cell of a mixed network out of the managed set, so vanilla's own mover
+		/// runs it again, and withdraws the run policy this class stored on any of them.
+		/// </summary>
+		private static void ReleaseNetwork(List<int> cells, bool gas)
+		{
+			HashSet<int> managed = gas ? ManagedConduitCells : ManagedLiquidConduitCells;
+			Dictionary<int, float> lease = gas ? gasLease : liquidLease;
+			Dictionary<int, ConduitNetworkPolicy> policyCells = gas ? gasPolicyCells : liquidPolicyCells;
+			PipeContentType type = gas ? PipeContentType.Gas : PipeContentType.Liquid;
+			for (int i = 0; i < cells.Count; i++)
+			{
+				managed.Remove(cells[i]);
+				lease.Remove(cells[i]);
+				WithdrawOurPolicy(policyCells, cells[i], type);
+			}
+		}
+
+		/// <summary>
+		/// The prune both public Prune methods run. A managed cell goes when its
+		/// conduit is gone or its lease (<see cref="ManagedLeaseSeconds"/> of game time since the
+		/// last levelling that covered it) has run out: the tank that levelled it was
+		/// removed, or the pipe was cut and this part no longer reaches one. A run policy this
+		/// class stored goes with its cell.
+		/// </summary>
+		private static void PruneManaged(bool gas)
+		{
+			HashSet<int> managed = gas ? ManagedConduitCells : ManagedLiquidConduitCells;
+			Dictionary<int, float> lease = gas ? gasLease : liquidLease;
+			Dictionary<int, ConduitNetworkPolicy> policyCells = gas ? gasPolicyCells : liquidPolicyCells;
+			int layer = gas ? (int)ObjectLayer.GasConduit : (int)ObjectLayer.LiquidConduit;
+			PipeContentType type = gas ? PipeContentType.Gas : PipeContentType.Liquid;
+			float now = GameClock.Instance != null ? GameClock.Instance.GetTime() : -1f;
+
+			if (managed.Count > 0)
+			{
+				List<int> stale = null;
+				foreach (int cell in managed)
+				{
+					bool gone = !Grid.IsValidCell(cell) || Grid.Objects[cell, layer] == null;
+					if (gone || LeaseExpired(lease, cell, now))
+					{
+						(stale ?? (stale = new List<int>())).Add(cell);
+						if (!gone)
+						{
+							ManagedLeasesExpired++;
+						}
+					}
+				}
+				if (stale != null)
+				{
+					for (int i = 0; i < stale.Count; i++)
+					{
+						managed.Remove(stale[i]);
+						lease.Remove(stale[i]);
+					}
+				}
+			}
+
+			if (policyCells.Count > 0)
+			{
+				List<int> drop = null;
+				foreach (int cell in policyCells.Keys)
+				{
+					if (!managed.Contains(cell))
+					{
+						(drop ?? (drop = new List<int>())).Add(cell);
+					}
+				}
+				if (drop != null)
+				{
+					for (int i = 0; i < drop.Count; i++)
+					{
+						WithdrawOurPolicy(policyCells, drop[i], type);
+					}
+				}
+			}
+		}
+
+		/// <summary>True when <paramref name="cell"/>'s lease has run out. Never with no game
+		/// clock (nothing to measure against); always when the clock went backwards (a save was
+		/// loaded) or the cell has no lease at all.</summary>
+		private static bool LeaseExpired(Dictionary<int, float> lease, int cell, float now)
+		{
+			if (now < 0f)
+			{
+				return false;
+			}
+			float stamp;
+			if (!lease.TryGetValue(cell, out stamp) || stamp < 0f)
+			{
+				return true;
+			}
+			float age = now - stamp;
+			return age < 0f || age > ManagedLeaseSeconds;
+		}
+
+		/// <summary>Set once the conservation check in <see cref="LevelNetwork"/> has reported, so
+		/// a persistent violation states itself rather than repeating per network per tick.</summary>
 		private static bool reportedEqualizeLoss;
+
+		/// <summary>Set once a mixed-network release has been logged.</summary>
+		private static bool reportedMixedRelease;
 
 		[DllImport("SimDLL")]
 		private static extern void SIM_ComputePhaseChangeStep(float massKg, float temperatureK, float thresholdK,

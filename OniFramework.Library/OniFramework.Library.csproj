@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>OniFramework</RootNamespace>
+    <AssemblyName>OniFramework.Library</AssemblyName>
+    <!-- Inert, as in OniFramework.csproj: the version that ships is the one build.sh writes into
+         Version.generated.cs from this folder's VERSION file plus git. Kept equal to
+         mod_info.yaml's version. -->
+    <Version>1.3.0</Version>
+  </PropertyGroup>
+  <!-- THE BOUNDARY: nothing here may name the SimDLL binding, SimExt*, SimMessages or
+       SimDllDelivery. A file belongs here only if it compiles here with no reference to
+       OniFramework.dll; anything that needs the simulation stays in ../OniFramework. -->
+  <ItemGroup>
+    <Compile Include="Version.generated.cs" />
+    <Compile Include="LibraryAssembly.cs" />
+    <Compile Include="LibraryMod.cs" />
+    <Compile Include="LibraryVersion.cs" />
+    <Compile Include="BlueprintDump.cs" />
+    <Compile Include="BlueprintUtilities.cs" />
+    <Compile Include="BuildingClaims.cs" />
+    <Compile Include="BuildingPaint.cs" />
+    <Compile Include="BuildingPaintAll.cs" />
+    <Compile Include="BuildingPaintSideScreen.cs" />
+    <Compile Include="ConduitBackpressure.cs" />
+    <Compile Include="ConversionEnthalpyRule.cs" />
+    <Compile Include="CritterLedger.cs" />
+    <Compile Include="DataDevices.cs" />
+    <Compile Include="DepthBox.cs" />
+    <Compile Include="DepthBoxLook.cs" />
+    <Compile Include="ElementRegistry.cs" />
+    <Compile Include="EmptierSpawnNudge.cs" />
+    <Compile Include="FrameGeometry.cs" />
+    <Compile Include="FrameworkLog.cs" />
+    <Compile Include="HoverCard.cs" />
+    <Compile Include="NotificationSafety.cs" />
+    <Compile Include="PaintableBuilding.cs" />
+    <Compile Include="Playstyle.cs" />
+    <Compile Include="ReversibleConduitPort.cs" />
+    <Compile Include="RigBlueprint.cs" />
+    <Compile Include="RigSaves.cs" />
+    <Compile Include="SaveMigrationHandler.cs" />
+    <Compile Include="ScreenEffects.cs" />
+    <Compile Include="ShaderBundles.cs" />
+    <Compile Include="SimTunable.cs" />
+    <Compile Include="StartingEquipment.cs" />
+    <Compile Include="StartingLoadout.cs" />
+    <Compile Include="StartingLoadoutPanel.cs" />
+    <Compile Include="StartingStores.cs" />
+    <Compile Include="StirlingCycleRule.cs" />
+    <Compile Include="SymbolPaintAnalysis.cs" />
+    <Compile Include="TrappedLevelling.cs" />
+    <Compile Include="TurbineHeat.cs" />
+    <Compile Include="WorldSelectScreen.cs" />
+    <None Include="mod.yaml" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="mod_info.yaml" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="VerifyVersionStamped" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(MSBuildThisFileDirectory)Version.generated.cs')"
+           Text="Version.generated.cs is missing. It is generated, not tracked; build through build.sh (which writes it from VERSION + git) rather than invoking dotnet build directly." />
+  </Target>
+
+</Project>

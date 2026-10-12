@@ -1213,7 +1213,17 @@ namespace OniFramework
 				// Phase boundary at the network's OWN pressure, via the clamped Antoine curve --
 				// the raw curve is only meaningful inside its fitted range, which is why
 				// Stationeers itself never calls anything but the clamped form.
-				if (MaterialPropertyRegistry.TryGetEvaporationTemperatureClampedK(element.id,
+				//
+				// Only for a run that HAS a pressure. A liquid run's PressurePa is always 0 (see
+				// its field), and the clamp turns 0 Pa into the freezing point, so before this
+				// gate every liquid above its freezing point read Critical Vaporization
+				// (water at 293.6 K against 272.5 K). Same gate as the gas
+				// branch of PipeMatterFacade.TickNetworkPhaseChange and Mod 1's
+				// ConduitFreezePatch. A liquid run therefore gets no boiling warning here: its
+				// boiling runs off the headspace pressure in TickNetworkPhaseChange, which this
+				// evaluator does not read yet.
+				if (state.PressurePa > 0f &&
+					MaterialPropertyRegistry.TryGetEvaporationTemperatureClampedK(element.id,
 					state.PressurePa, out float boundaryK))
 				{
 					float margin = state.ContentType == PipeContentType.Gas

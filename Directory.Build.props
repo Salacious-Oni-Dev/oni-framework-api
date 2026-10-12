@@ -27,6 +27,8 @@
     <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(ModLibDir)Assembly-CSharp-firstpass.dll</HintPath></Reference>
     <Reference Include="UnityEngine"><HintPath>$(ModLibDir)UnityEngine.dll</HintPath></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(ModLibDir)UnityEngine.CoreModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.ParticleSystemModule"><HintPath>$(ModLibDir)UnityEngine.ParticleSystemModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.AssetBundleModule"><HintPath>$(ModLibDir)UnityEngine.AssetBundleModule.dll</HintPath></Reference>
     <!-- IMGUI's GUIStyle exposes FontStyle and TextAnchor from TextRenderingModule, so a style
          that sets either needs both modules. -->
     <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(ModLibDir)UnityEngine.IMGUIModule.dll</HintPath></Reference>
@@ -40,7 +42,7 @@
     <Reference Include="UnityEngine.UIModule"><HintPath>$(ModLibDir)UnityEngine.UIModule.dll</HintPath></Reference>
   </ItemGroup>
   <ItemGroup>
-    <Reference Update="0Harmony;Assembly-CSharp;Assembly-CSharp-firstpass;UnityEngine;UnityEngine.CoreModule;UnityEngine.IMGUIModule;UnityEngine.TextRenderingModule;UnityEngine.InputLegacyModule;Unity.TextMeshPro;UnityEngine.UI;UnityEngine.UIModule">
+    <Reference Update="0Harmony;Assembly-CSharp;Assembly-CSharp-firstpass;UnityEngine;UnityEngine.CoreModule;UnityEngine.ParticleSystemModule;UnityEngine.AssetBundleModule;UnityEngine.IMGUIModule;UnityEngine.TextRenderingModule;UnityEngine.InputLegacyModule;Unity.TextMeshPro;UnityEngine.UI;UnityEngine.UIModule">
       <Private>false</Private>
     </Reference>
   </ItemGroup>

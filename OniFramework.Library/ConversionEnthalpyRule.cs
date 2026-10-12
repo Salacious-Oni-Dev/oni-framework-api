@@ -73,9 +73,9 @@ namespace OniFramework
 		/// </summary>
 		/// <param name="tier">Which rule applies.</param>
 		/// <param name="floorK">This output's <c>minOutputTemperature</c>.</param>
-		/// <param name="inputHeatCapacity">Vanilla's <c>num8</c>: the inputs' total heat
+		/// <param name="inputHeatCapacity">Vanilla's total heat capacity of the inputs: the inputs' total heat
 		/// capacity for this conversion, kJ/K.</param>
-		/// <param name="inputTemperature">Vanilla's <c>num13</c>: the mass*cp-weighted average
+		/// <param name="inputTemperature">Vanilla's input temperature: the mass*cp-weighted average
 		/// input temperature, kelvin.</param>
 		/// <param name="profile">The output side of the same conversion.</param>
 		/// <param name="calibrationK">The recipe's calibration temperature.</param>

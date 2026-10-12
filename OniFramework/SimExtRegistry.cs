@@ -72,6 +72,25 @@ namespace OniFramework
 		/// proportion to the liquid the sim moves, and when that liquid leaves the grid its
 		/// share leaves on a <see cref="LiquidPayload"/> stream.</summary>
 		FollowsLiquidMass = 1,
+
+		/// <summary>The value is an amount carried by the GAS in the cell: it moves with every
+		/// gas the sim moves, evens out between neighbouring gas cells of any gas at the
+		/// property's mixing share, and decays at the half-lives
+		/// <see cref="SimExtCellProperties.SetDecay"/> gives it. <b>Not conserved</b>: gas that
+		/// leaves the grid takes its share nowhere and nothing reports it -- the right contract
+		/// for <see cref="Odour"/>, the wrong one for a tracer that must balance. A property
+		/// follows liquid or gas, never both.</summary>
+		FollowsGasMass = 2,
+
+		/// <summary>The same movers and the same mixing as <see cref="FollowsGasMass"/>, but the
+		/// amount is MATTER and is <b>conserved</b>: a cell that stops holding gas -- pumped out,
+		/// dug, condensed, filled -- drops its whole amount into the property's settle target on
+		/// the same cell instead of losing it, and gas still in the air settles into that target
+		/// at the rates <see cref="SimExtCellProperties.SetSettle"/> gives it. With no target the
+		/// amount stays on the gasless cell until gas arrives to carry it. Cannot decay
+		/// (<see cref="SimExtCellProperties.SetDecay"/> refuses it): matter does not fade. The
+		/// contract <see cref="Particulate"/> uses.</summary>
+		FollowsGasMassConserved = 3,
 	}
 
 	/// <summary>

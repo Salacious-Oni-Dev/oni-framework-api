@@ -170,6 +170,23 @@ namespace OniFramework
 		private static bool rehydrationListedUsBeforeWrite;
 		private static bool provoked;
 
+		// The hygiene arms: two diseases in one gas cell, odour in another.
+		// Chosen at Provoke time like roomProbeCell; -1 when the canvas had no suitable cell.
+		private static bool policySent;
+		private static int diseaseProbeCell = -1;
+		private static string diseaseProbeElementAtProvoke = "";
+		private static int odourProbeCell = -1;
+		private static int odourNeighbourCell = -1;
+		private static int odourSolidCell = -1;
+		private static byte foodGermsIdx = 0xFF;
+		private static byte slimeGermsIdx = 0xFF;
+		private const int FoodGermsAdded = 20000;
+		private const int SlimeGermsAdded = 5000;
+		private const float OdourEmitted = 100f;
+		private const float RotProbeHalfLifeS = 1f;
+		private const float ParticulateEmittedKg = 0.01f;
+		private const float SootProbeHalfLifeS = 1f;
+
 		// Refusals accumulate across ticks rather than being read on one, because a record
 		// reaches exactly ONE published frame and the frame it reaches depends on which side of
 		// the message boundary it was produced on. Reading a single tick and finding nothing
@@ -219,6 +236,9 @@ namespace OniFramework
 				"writes to an UNREGISTERED property index on purpose, to prove the "
 				+ "sim.message_refused stream reports a dropped message instead of dropping it "
 				+ "in silence.");
+			RigCrashScreen.DeclareExpectedError("selftest",
+				"adds odour to a SOLID cell on purpose: odour exists only where there is gas to "
+				+ "carry it, so the sim must refuse the add rather than strand it in the rock.");
 
 
 			SimExtRegistrar.Install(harmony);
@@ -375,6 +395,15 @@ namespace OniFramework
 
 		private static void OnFrameBound()
 		{
+			// The policy goes out on the first bound frame, a whole checkpoint before Provoke
+			// adds the two diseases. Sent in the same frame as the adds, a drain that took the
+			// disease category first would merge them the vanilla way and the arm would measure
+			// the drain order instead of the policy.
+			if (!policySent)
+			{
+				policySent = true;
+				MultiDisease.SetPolicy(MultiDiseasePolicy.PerCell);
+			}
 			List<ExtRefusedMessage> tick = SimExtEventStreams.ReadRefusals();
 			for (int i = 0; i < tick.Count; i++)
 			{
@@ -464,6 +493,91 @@ namespace OniFramework
 			{
 				Log("room probe: found no gas cell on this canvas -- the room arms will say so");
 			}
+
+			ProvokeHygiene();
+		}
+
+		/// <summary>True for a cell the vanilla grid shows holding gas.</summary>
+		private static bool IsGasCell(int cell)
+		{
+			if (!Grid.IsValidCell(cell))
+			{
+				return false;
+			}
+			Element element = Grid.Element[cell];
+			return element != null && element.IsGas && Grid.Mass[cell] > 0f;
+		}
+
+		/// <summary>
+		/// The hygiene arms' sends. Two diseases into one clean gas cell (the policy went out on
+		/// the first bound frame), three odour writes into another gas cell whose right-hand
+		/// neighbour is also gas, and one odour add into a solid cell that must be refused.
+		/// The disease and odour cells are not the room probe's, and not each other's.
+		/// </summary>
+		private static void ProvokeHygiene()
+		{
+			for (int cell = 0; cell < Grid.CellCount; cell++)
+			{
+				if (cell == roomProbeCell || !IsGasCell(cell))
+				{
+					continue;
+				}
+				if (diseaseProbeCell < 0 && Grid.DiseaseIdx[cell] == 0xFF)
+				{
+					diseaseProbeCell = cell;
+					continue;
+				}
+				if (odourProbeCell < 0 && IsGasCell(Grid.CellRight(cell))
+					&& Grid.CellRight(cell) != diseaseProbeCell)
+				{
+					odourProbeCell = cell;
+					odourNeighbourCell = Grid.CellRight(cell);
+				}
+				if (diseaseProbeCell >= 0 && odourProbeCell >= 0)
+				{
+					break;
+				}
+			}
+			for (int cell = 0; cell < Grid.CellCount; cell++)
+			{
+				if (Grid.IsValidCell(cell) && Grid.Element[cell] != null && Grid.Element[cell].IsSolid
+					&& Grid.Mass[cell] > 0f)
+				{
+					odourSolidCell = cell;
+					break;
+				}
+			}
+
+			foodGermsIdx = Db.Get().Diseases.GetIndex(Db.Get().Diseases.FoodGerms.id);
+			slimeGermsIdx = Db.Get().Diseases.GetIndex(Db.Get().Diseases.SlimeGerms.id);
+			if (diseaseProbeCell >= 0)
+			{
+				diseaseProbeElementAtProvoke = Grid.Element[diseaseProbeCell].id + " "
+					+ Grid.Mass[diseaseProbeCell].ToString("G4") + " kg";
+				SimMessages.ModifyDiseaseOnCell(diseaseProbeCell, foodGermsIdx, FoodGermsAdded);
+				SimMessages.ModifyDiseaseOnCell(diseaseProbeCell, slimeGermsIdx, SlimeGermsAdded);
+			}
+			if (odourProbeCell >= 0)
+			{
+				// Rot is given a one-second half-life and Stink keeps its 300 s default, and both go
+				// into the same cell in the same amount: they ride and mix identically, so the
+				// ratio between them is decay and nothing else.
+				Odour.SetHalfLife(OdourChannel.Rot, RotProbeHalfLifeS);
+				Odour.Emit(odourProbeCell, OdourChannel.Stink, OdourEmitted);
+				Odour.Emit(odourProbeCell, OdourChannel.Rot, OdourEmitted);
+				// Soot into the same cell at a one-second settle half-life, so by the
+				// check most of it has left the air for the deposit -- and none of it is lost.
+				Particulate.SetHalfLife(ParticulateLane.Soot, SootProbeHalfLifeS);
+				Particulate.Emit(odourProbeCell, ParticulateLane.Soot, ParticulateEmittedKg);
+			}
+			if (odourSolidCell >= 0)
+			{
+				Odour.Emit(odourSolidCell, OdourChannel.Funk, 1f);
+			}
+			Log("hygiene probe: diseases " + foodGermsIdx + "x" + FoodGermsAdded + " + "
+				+ slimeGermsIdx + "x" + SlimeGermsAdded + " into cell " + diseaseProbeCell
+				+ "; odour " + OdourEmitted + " stink + rot into cell " + odourProbeCell
+				+ " (neighbour " + odourNeighbourCell + "), funk into solid cell " + odourSolidCell);
 		}
 
 		/// <summary>
@@ -931,10 +1045,10 @@ namespace OniFramework
 				+ "delivery are ADJACENT int32s, and reading them the wrong way round gives a "
 				+ "delivery of 2 or 3 for the twelve store and checkpoint rows, which is not a "
 				+ "legal delivery");
-			// "ONIR" and "ONIT" are deliberately skipped ids, claimed by work that has not landed
-			// (OniExtMessages.cs says so at each). The native static_assert allows exactly those
-			// (kExtMessageReservedIds), so a gap is a failure only when it is not one of them.
-			int[] reservedIds = { 0x4F4E4952, 0x4F4E4954 };
+			// Ids deliberately skipped for work that has not landed; the native static_assert
+			// allows exactly as many (kExtMessageReservedIds), so a gap is a failure only when it
+			// is one of these. Empty now that "ONIR" and "ONIT" have their rows.
+			int[] reservedIds = { };
 			int reservedInRange = 0;
 			bool reservedUnused = true;
 			foreach (int r in reservedIds)
@@ -974,16 +1088,28 @@ namespace OniFramework
 			// before a restore's Load so that Load skips the load-time transition, and immediate
 			// because a queued one would drain after the Load it was for. Hence 29/9 and 17/3/9/9.
 			//
+			// kSetMultiDiseasePolicy (ONIR) and kSetPayloadDecay (ONIT) are queued Parameters: how
+			// many diseases a cell holds, and how fast a gas-carried amount such as odour fades. Hence 31/9 and 19/3/9/9.
+			//
+			// kSetGasPayloadSettle (ONIY) is a queued Parameter: how fast a conserved
+			// gas-carried amount such as smoke's particulate settles out of the air, and into what.
+			// Hence 32/9 and 20/3/9/9.
+			//
+			// kPromoteRoomAbsorb (ONI[) is a queued Parameter: the Steam Room's promotion with the
+			// room's air moved in. kModifyMixtureCellEnergy (ONIZ) is a queued Operation: heat into a cell's shared temperature over its PhaseEntry plus
+			// its mixture slots, applied once in the drain like kInjectGasSpecies. Both are new
+			// things the simulation can be asked to do. Hence 34/9 and 21/4/9/9.
+			//
 			// So: when one of these fails, look at WHICH class moved and why before editing the
 			// number. A new Parameter or Operation is a new thing the simulation can be asked to
 			// do and belongs in the API docs; a new Store or Checkpoint is plumbing. Editing the
 			// count without that reading turns the assertion into a mirror.
-			check(queued == 29 && immediate == 9,
-				"29 queued / 9 immediate (" + queued + " / " + immediate + ") -- delivery is the "
+			check(queued == 34 && immediate == 9,
+				"34 queued / 9 immediate (" + queued + " / " + immediate + ") -- delivery is the "
 				+ "one field a caller's code SHAPE depends on, so a change here is a change to "
 				+ "every consumer");
-			check(parameters == 17 && operations == 3 && stores == 9 && checkpoints == 9,
-				"17 parameter / 3 operation / 9 store / 9 checkpoint (" + parameters + " / "
+			check(parameters == 21 && operations == 4 && stores == 9 && checkpoints == 9,
+				"21 parameter / 4 operation / 9 store / 9 checkpoint (" + parameters + " / "
 				+ operations + " / " + stores + " / " + checkpoints + ") -- "
 				+ (parameters + operations) + " of the " + messages.Length + " ids are extension "
 				+ "points and the other " + (stores + checkpoints) + " are not");
@@ -1468,6 +1594,9 @@ namespace OniFramework
 				"an unregistered field index is refused AND the descriptor is left at its "
 				+ "default, so a caller that ignores the bool finds nothing plausible in it");
 
+			VerifyHygiene(check, log);
+			VerifyHydro(check, log);
+
 			VerifyTunables(check, log);
 
 			// -------------------------------------------------- managed-side naming rules
@@ -1479,6 +1608,194 @@ namespace OniFramework
 				"a name with no owner segment is rejected (" + why + ")");
 			check(SimExtRegistry.ClaimOwner("My Mod!").Segment == "my_mod",
 				"a consumer name folds to a legal owner segment rather than being passed through");
+		}
+
+		// -------------------------------------------------- hydrostatics (H3), mode off
+		//
+		// The readers and rows exist and stay silent with the mode at its stock 0. This arm never
+		// switches L2 on: the self-test rides every rig, and turning the mode on would change how
+		// that rig's liquid moves. The live positive arm is Mod 1's --mod1-hydro rig, which builds
+		// its own pools and reads pressure, surface and the vent through this same API.
+		private static void VerifyHydro(Func<bool, string, bool> check, Action<string> log)
+		{
+			check(SimTunables.IsKnown(SimTunable.HydrostaticsEnabled)
+					&& SimTunables.IsKnown(SimTunable.HydroMinFlowKg),
+				"hydro: the five L2 tunable rows are in the loaded SimDLL's table");
+			check(Hydrostatics.Available, "hydro: the SimDLL exports the H3 readers");
+			check(!Hydrostatics.Enabled, "hydro: the mode is off by default (HydrostaticsEnabled 0)");
+			float pa;
+			HydroProbe probe;
+			int cell = ProbeCell >= 0 ? ProbeCell : Grid.CellCount / 2;
+			check(!Hydrostatics.TryGetPressure(cell, out pa) && !Hydrostatics.TryProbe(cell, out probe),
+				"hydro: with the mode off neither reader returns a reading");
+			Hydrostatics.Census census;
+			bool read = Hydrostatics.TryReadCensus(out census);
+			check(read, "hydro: the census reads (" + census.Passes + " passes so far)");
+			log("hydro: census passes " + census.Passes + ", segments " + census.Segments
+				+ ", max pressure " + census.MaxPressurePa.ToString("F1") + " Pa");
+		}
+
+		// -------------------------------------------------- hygiene: multi-disease and odour
+		//
+		// The live half of gastest's multi-disease arms and the bench twin check: the policy
+		// message crosses SIM_HandleMessage at the right id and payload, a germ add of a second
+		// disease lands in a slot instead of fighting the first, the read export decodes 12-byte
+		// rows, and the vanilla facade still names the dominant disease. And odour: the property
+		// is registered under its first-party name, an emit lands, decay runs per channel, mixing
+		// carries it to a gas neighbour, and a solid cell is refused.
+		//
+		// NOT covered here: sim.extra_disease_consumed (a consumer or a live ore/condensation
+		// hand-off would have to be staged), and saving the slots.
+		private static void VerifyHygiene(Func<bool, string, bool> check, Action<string> log)
+		{
+			check(MultiDisease.Policy == MultiDiseasePolicy.PerCell
+					&& MultiDisease.SlotCount == 8,
+				"multi-disease: the policy is on and the sim reports 8 slots a cell ("
+				+ MultiDisease.SlotCount + ")");
+			check(diseaseProbeCell >= 0,
+				"multi-disease: the canvas has a clean gas cell to probe (cell " + diseaseProbeCell
+				+ ")");
+			if (diseaseProbeCell >= 0)
+			{
+				CellDisease[] rows = new CellDisease[8];
+				int n = MultiDisease.TryReadCell(diseaseProbeCell, rows);
+				int foodCount = 0, slimeCount = 0;
+				for (int i = 0; i < n && i < rows.Length; i++)
+				{
+					if (rows[i].DiseaseIdx == foodGermsIdx)
+					{
+						foodCount = rows[i].Count;
+					}
+					if (rows[i].DiseaseIdx == slimeGermsIdx)
+					{
+						slimeCount = rows[i].Count;
+					}
+				}
+				long boxFood = 0, boxSlime = 0;
+				int boxBoth = 0;
+				CellDisease[] boxRows = new CellDisease[8];
+				for (int dy = -4; dy <= 4; dy++)
+				{
+					for (int dx = -4; dx <= 4; dx++)
+					{
+						int bc = Grid.OffsetCell(diseaseProbeCell, dx, dy);
+						if (!Grid.IsValidCell(bc))
+						{
+							continue;
+						}
+						int bn = MultiDisease.TryReadCell(bc, boxRows);
+						bool f = false, sl = false;
+						for (int i = 0; i < bn && i < boxRows.Length; i++)
+						{
+							if (boxRows[i].DiseaseIdx == foodGermsIdx) { boxFood += boxRows[i].Count; f = true; }
+							if (boxRows[i].DiseaseIdx == slimeGermsIdx) { boxSlime += boxRows[i].Count; sl = true; }
+						}
+						if (f && sl)
+						{
+							boxBoth++;
+						}
+					}
+				}
+				log("multi-disease: probe cell was " + diseaseProbeElementAtProvoke + " at Provoke, is "
+					+ Grid.Element[diseaseProbeCell].id + " " + Grid.Mass[diseaseProbeCell].ToString("G4")
+					+ " kg now; 9x9 box around it: food " + boxFood + ", slime " + boxSlime + ", "
+					+ boxBoth + " cell(s) holding both");
+				log("multi-disease: cell " + diseaseProbeCell + " holds " + n + " disease(s): food "
+					+ foodCount + ", slime " + slimeCount + "; grid facade idx "
+					+ Grid.DiseaseIdx[diseaseProbeCell] + " count "
+					+ Grid.DiseaseCount[diseaseProbeCell]);
+				// Counted over the 9x9 box, not the one cell: germs ride their gas, and a live
+				// world's gas can carry the probe cell's contents to a neighbour between the add
+				// and the read (1 run in 13 read the cell nearly empty on the fixed build, with
+				// no box count to show where they went). The relabel this arm exists to catch
+				// leaves no food germs ANYWHERE, so the box loses nothing as a check of it.
+				check(boxFood >= FoodGermsAdded / 2 && boxSlime >= SlimeGermsAdded / 2
+						&& boxBoth >= 1,
+					"multi-disease: the second disease added to a cell takes a slot of its own "
+					+ "instead of relabelling the first -- both keep their germs around the probe "
+					+ "(food " + boxFood + " of " + FoodGermsAdded + ", slime " + boxSlime + " of "
+					+ SlimeGermsAdded + ") and " + boxBoth + " cell(s) hold both");
+				check(n >= 1 && (n < 2 || rows[0].Count >= rows[1].Count),
+					"multi-disease: the read is dominant first (" + n + " rows)");
+				check(n >= 1 && Grid.DiseaseIdx[diseaseProbeCell] == rows[0].DiseaseIdx,
+					"multi-disease: the vanilla grid still names one disease, the dominant one "
+					+ "(Grid.DiseaseIdx " + Grid.DiseaseIdx[diseaseProbeCell] + ")");
+			}
+			int clean = -1;
+			for (int cell = 0; cell < Grid.CellCount; cell++)
+			{
+				if (IsGasCell(cell) && Grid.DiseaseIdx[cell] == 0xFF
+					&& Math.Abs(cell - diseaseProbeCell) > 4 * Grid.WidthInCells)
+				{
+					clean = cell;
+					break;
+				}
+			}
+			CellDisease[] none = new CellDisease[8];
+			check(clean >= 0 && MultiDisease.TryReadCell(clean, none) == 0,
+				"multi-disease: a clean cell reads no rows (cell " + clean + ")");
+
+			check(Odour.Available && Odour.PropertyIndex >= 0,
+				"odour: " + Odour.PropertyName + " is registered (index " + Odour.PropertyIndex + ")");
+			check(odourProbeCell >= 0,
+				"odour: the canvas has a gas cell with a gas neighbour to probe (cell "
+				+ odourProbeCell + ")");
+			if (odourProbeCell >= 0)
+			{
+				float stink = Odour.Read(odourProbeCell, OdourChannel.Stink);
+				float rot = Odour.Read(odourProbeCell, OdourChannel.Rot);
+				float funk = Odour.Read(odourProbeCell, OdourChannel.Funk);
+				float nextDoor = Odour.Read(odourNeighbourCell, OdourChannel.Stink);
+				log("odour: cell " + odourProbeCell + " stink " + stink + " rot " + rot + " funk "
+					+ funk + "; neighbour " + odourNeighbourCell + " stink " + nextDoor);
+				check(stink > 0f && stink <= OdourEmitted,
+					"odour: an emit lands in the cell's air (stink " + stink + " of "
+					+ OdourEmitted + ")");
+				check(stink > 0f && rot < 0.5f * stink,
+					"odour: decay is per channel -- rot at a 1 s half-life is under half of stink at "
+					+ "300 s, emitted together (" + rot + " vs " + stink + ")");
+				check(funk == 0f,
+					"odour: a channel nobody emitted reads exactly zero (funk " + funk + ")");
+				check(nextDoor > 0f,
+					"odour: mixing carries it to a gas neighbour (stink " + nextDoor + ")");
+			}
+			bool solidRefused = false;
+			for (int i = 0; i < refusals.Count; i++)
+			{
+				solidRefused |= refusals[i].MessageId == OniExtMessages.AddCellPropertyAmount
+					&& refusals[i].Reason == ExtRefusalReason.BadTarget;
+			}
+			check(odourSolidCell >= 0 && solidRefused
+					&& Odour.Read(odourSolidCell, OdourChannel.Funk) == 0f,
+				"odour: an add into a solid cell is refused on sim.message_refused and leaves it "
+				+ "at zero (cell " + odourSolidCell + ")");
+			Odour.SetHalfLife(OdourChannel.Rot, Odour.DefaultHalfLife(OdourChannel.Rot));
+
+			check(Particulate.Available,
+				"particulate: " + Particulate.PropertyName + " and " + Particulate.DepositPropertyName
+				+ " are registered (indices " + Particulate.PropertyIndex + ", "
+				+ Particulate.DepositPropertyIndex + ")");
+			if (odourProbeCell >= 0)
+			{
+				float air = Particulate.Read(odourProbeCell, ParticulateLane.Soot)
+					+ Particulate.Read(odourNeighbourCell, ParticulateLane.Soot);
+				float settled = Particulate.ReadDeposit(odourProbeCell, ParticulateLane.Soot)
+					+ Particulate.ReadDeposit(odourNeighbourCell, ParticulateLane.Soot);
+				float ash = Particulate.Read(odourProbeCell, ParticulateLane.Ash)
+					+ Particulate.ReadDeposit(odourProbeCell, ParticulateLane.Ash);
+				log("particulate: soot airborne " + air + " kg, deposited " + settled + " kg (probe +"
+					+ " neighbour), of " + ParticulateEmittedKg + " kg emitted; ash " + ash);
+				check(settled > 0f && settled > air,
+					"particulate: soot at a 1 s half-life has mostly settled into the deposit ("
+					+ settled + " deposited vs " + air + " airborne)");
+				check(air + settled > 0f && air + settled <= ParticulateEmittedKg * 1.0001f,
+					"particulate: no more than was emitted is accounted for in the two cells ("
+					+ (air + settled) + " of " + ParticulateEmittedKg + " kg)");
+				check(ash == 0f,
+					"particulate: a lane nobody emitted reads exactly zero, air and deposit (ash "
+					+ ash + ")");
+			}
+			Particulate.SetHalfLife(ParticulateLane.Soot, Particulate.DefaultHalfLife(ParticulateLane.Soot));
 		}
 
 		// -------------------------------------------------- the tunable table (SimTunables)
@@ -1540,10 +1857,12 @@ namespace OniFramework
 			}
 			SimTunableInfo substep;
 			SimTunables.TryDescribe(SimTunable.SubstepSeconds, out substep);
-			check(ceilings == 8 && noWorld == 1
+			check(ceilings == 12 && noWorld == 1
 					&& (substep.Flags & SimTunableFlags.NoWorld) != 0,
-				"8 ceilings and one no-world row, SubstepSeconds (" + ceilings + " / " + noWorld
-				+ ") -- the same census vftest takes offline");
+				"12 ceilings (the ninth is HydroSolver, the tenth MixtureCondensation, the eleventh "
+				+ "MixtureConduction, the twelfth FlowKeepInflow) and one no-world "
+				+ "row, SubstepSeconds (" + ceilings + " / "
+				+ noWorld + ") -- the same census vftest takes offline");
 			check(inRange && docs,
 				"every row's stock and default lie inside its [min, max], a ceiling's max IS its "
 				+ "stock value, and every row carries a doc line, a group and an origin -- the "

@@ -450,6 +450,58 @@ namespace OniFramework
         }
 
         /// <summary>
+        /// Points the camera at a group of cells and works out the zoom that FITS them, rather
+        /// than taking a hand-tuned number.
+        ///
+        /// The overload above needs a zoom found by watching a recording and running it again,
+        /// and a rig whose canvas is a different size then frames itself wrong: a recording of
+        /// the hydrostatics rig came out as a small box in a large black field because nothing
+        /// had ever set its zoom at all. This one reads the cells' own bounding box and leaves
+        /// <paramref name="marginCells"/> of room on every side. Width is checked as well as
+        /// height, because the orthographic size is the HALF-HEIGHT and a wide, short rig
+        /// overflows the sides long before it overflows the top.
+        /// </summary>
+        public static void FocusCameraToFit(IEnumerable<int> cells, float marginCells = 2f)
+        {
+            if (cells == null || CameraController.Instance == null)
+            {
+                return;
+            }
+
+            int minX = int.MaxValue, maxX = int.MinValue, minY = int.MaxValue, maxY = int.MinValue;
+            int count = 0;
+            foreach (int cell in cells)
+            {
+                if (!Grid.IsValidCell(cell))
+                {
+                    continue;
+                }
+                Grid.CellToXY(cell, out int x, out int y);
+                if (x < minX) { minX = x; }
+                if (x > maxX) { maxX = x; }
+                if (y < minY) { minY = y; }
+                if (y > maxY) { maxY = y; }
+                count++;
+            }
+            if (count == 0)
+            {
+                return;
+            }
+
+            int centreCell = Grid.XYToCell((minX + maxX) / 2, (minY + maxY) / 2);
+            if (!Grid.IsValidCell(centreCell))
+            {
+                return;
+            }
+
+            float halfHeight = (maxY - minY + 1) * 0.5f + marginCells;
+            float halfWidth = (maxX - minX + 1) * 0.5f + marginCells;
+            float aspect = Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f;
+            float zoom = Mathf.Max(halfHeight, halfWidth / Mathf.Max(aspect, 0.01f));
+            CameraController.Instance.SnapTo(Grid.CellToPos(centreCell), zoom);
+        }
+
+        /// <summary>
         /// The side-by-side that is the actual pitch of this mod: what VANILLA reports about a
         /// thing, next to what the expanded simulation reports about the same thing.
         ///
@@ -1295,16 +1347,23 @@ namespace OniFramework
             DemoNarrator.RecorderStatus rec = DemoNarrator.RecorderStatusHook != null
                 ? DemoNarrator.RecorderStatusHook()
                 : default(DemoNarrator.RecorderStatus);
-            string recLine = rec.IsRecording
-                ? string.Format("● REC  {0} frames @ {1} fps", rec.FramesWritten, rec.TargetFps)
-                : "live run";
-            var recStyle = new GUIStyle(smallStyle)
+            // PUBLISHED FOOTAGE. A launch carrying --stamp-release is being recorded to be
+            // shown to people outside the project, and the recorder's own badge is a note to
+            // whoever started the run, not part of what is being demonstrated. Same reasoning as
+            // the stamp line itself, which drops this build's hashes and paths for the same runs.
+            if (BuildStamp.Release == null)
             {
-                alignment = TextAnchor.MiddleRight,
-                normal = { textColor = rec.IsRecording ? FailColor : MutedColor },
-            };
-            Shadowed(new Rect(Screen.width - clockWidth - pad, pad * 0.6f + 34f * s, clockWidth, 22f * s),
-                recLine, recStyle);
+                string recLine = rec.IsRecording
+                    ? string.Format("● REC  {0} frames @ {1} fps", rec.FramesWritten, rec.TargetFps)
+                    : "live run";
+                var recStyle = new GUIStyle(smallStyle)
+                {
+                    alignment = TextAnchor.MiddleRight,
+                    normal = { textColor = rec.IsRecording ? FailColor : MutedColor },
+                };
+                Shadowed(new Rect(Screen.width - clockWidth - pad, pad * 0.6f + 34f * s, clockWidth, 22f * s),
+                    recLine, recStyle);
+            }
 
             return height + 2f * s;
         }

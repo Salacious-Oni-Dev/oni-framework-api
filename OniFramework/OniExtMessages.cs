@@ -395,8 +395,29 @@ namespace OniFramework
 		// carbonated pond does not render byte-identically to a plain one. The colours and the
 		// per-lane mole weights come from the caller because a lane's gas is a managed-side
 		// assignment and the sim has no element colours at all. Off until sent, and not saved.
-		// "ONIR" is reserved. See LiquidTint.
+		// See LiquidTint.
 		public const int SetDissolvedTint = 0x4F4E4953; // "ONIS"
+
+		// oni_sim::ext::kSetMultiDiseasePolicy, abi/sim_abi_ext.h. { int32 policy }: how many
+		// diseases one cell may hold. 0 is vanilla's one-per-cell, where two diseases meeting
+		// means one of them is destroyed; 1 gives each cell independent slots and they coexist,
+		// each growing and decaying on its OWN temperature band -- which a single slot could
+		// never do, since the bands are per disease. The facade is unchanged: Grid.DiseaseIdx and
+		// every published array still report the dominant disease, so a mod that never sends this
+		// cannot tell the difference. Turning it off DESTROYS the germs in the extra slots.
+		// Queued; the policy is not saved, so it is sent once per session. The extra slots ARE
+		// saved (save blob v20). See MultiDisease.
+		public const int SetMultiDiseasePolicy = 0x4F4E4952; // "ONIR"
+
+		// oni_sim::ext::kSetPayloadDecay, abi/sim_abi_ext.h. { int32 propertyIdx, int32
+		// component, float halfLifeSeconds, float floor }: how fast a GAS-carried amount fades.
+		// Per component a half-life in game seconds (<= 0 is off, every property's default), one
+		// floor per property below which a component reads exactly zero; component -1 sets them
+		// all. Refused on sim.message_refused for an unknown property, a component past the
+		// arity, a non-finite value and a property that is not FollowsGasMass -- a liquid-carried
+		// amount is ledgered, and decay would unbalance the ledger. sim.odour starts at 120 / 300
+		// / 600 s with a 0.001 floor. Queued; not saved. See Odour.
+		public const int SetPayloadDecay = 0x4F4E4954; // "ONIT"
 
 		// oni_sim::ext::kSetEffervescence, abi/sim_abi_ext.h. 248 bytes: { int32 enabled, float
 		// margin, float ratePerSecond, float periodSeconds, float minReleaseKg, float henry[8],
@@ -404,7 +425,7 @@ namespace OniFramework
 		// int32 solventElementIdx[8], float solventFactor[8], float solventDensity[8] }: a liquid
 		// cell holding more dissolved gas than the pressure on it can keep in solution releases the
 		// excess as bubbles, on sim.liquid_payload_released with reason 9. Off until sent, and not
-		// saved. "ONIT" is reserved. See Effervescence.
+		// saved. See Effervescence.
 		public const int SetEffervescence = 0x4F4E4955; // "ONIU"
 
 		// oni_sim::ext::kSetTunable, abi/sim_abi_ext.h. 16 bytes: { int32 tunableId, uint32
@@ -431,5 +452,29 @@ namespace OniFramework
 		// One-shot, IMMEDIATE, and sent BEFORE the Load. The game never sends it; the framework
 		// has it here only so the live table comparison knows the id.
 		public const int SetLoadIsRestore = 0x4F4E4958; // "ONIX"
+
+		// oni_sim::ext::kSetGasPayloadSettle, abi/sim_abi_ext.h. 20 bytes: { int32 propertyIdx,
+		// int32 component, float halfLifeSeconds, float surfaceMultiplier, int32
+		// targetPropertyIdx }: how fast a FollowsGasMassConserved amount settles out of the air
+		// into a static target property of the same arity, faster (by the multiplier, >= 1)
+		// beside a solid cell. The half-life is per component (-1 for all); the multiplier and
+		// target are per property, and a target of -1 switches settling off. Refused for a
+		// property that is not conserved-gas, a bad component, a non-finite value or an unfit
+		// target. sim.particulate starts at 1800 / 600 / 300 s (soot / ash / dust), x4, into
+		// sim.deposit. Queued; not saved. See Particulate.
+		public const int SetGasPayloadSettle = 0x4F4E4959; // "ONIY"
+
+		// oni_sim::ext::kModifyMixtureCellEnergy, abi/sim_abi_ext.h. 8 bytes: { int32 cellIdx,
+		// float kilojoules }: signed heat into a cell's one shared temperature, priced against the
+		// PhaseEntry's m*c (when its element has a phase) plus every gas-mixture slot's. Klei's
+		// ModifyCellEnergy refuses a promoted room's cells, which read Vacuum with no mass, and
+		// deletes the heat; this lands it. Refused at no more than 1 g in both layers, clamped to
+		// 1..10000 K, both booked as cell_energy_refused. Queued, drained before ModifyCellEnergy
+		// and ModifyCell. See GasMixtureFacade.ModifyCellEnergy.
+		public const int ModifyMixtureCellEnergy = 0x4F4E495A; // "ONIZ"
+
+		// oni_sim::ext::kPromoteRoomAbsorb, abi/sim_abi_ext.h. kPromoteRoom with
+		// the room's vanilla gas moved into the mixture in the same step. 4 bytes: { int32 cellIdx }.
+		public const int PromoteRoomAbsorb = 0x4F4E495B; // "ONI["
 	}
 }

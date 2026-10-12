@@ -20,15 +20,10 @@ namespace OniFramework
 	/// WHY THIS EXISTS. <c>ElementConverter</c> is the generic recipe engine behind 29 building
 	/// configs -- electrolyzer, water sieve, refineries, deodorizers, kilns, distilleries,
 	/// generators, and <c>Geyser</c>. Its output temperature is one line
-	/// (<c>ElementConverter.ConvertMass</c>, build 744825):
-	///
-	/// <code>
-	/// num13 = (num8 > 0f) ? (num7 / num8) : 0f;              // mass*cp-weighted average INPUT temperature
-	/// num16 = Mathf.Max(outputElement.minOutputTemperature, num13);   // OUTPUT temperature
-	/// </code>
-	///
-	/// where <c>num8</c> is the inputs' total heat capacity and <c>num7</c> their total
-	/// enthalpy. Two independent non-conservations come out of that line, and neither is a
+	/// (<c>ElementConverter.ConvertMass</c>, build 744825): the output temperature is the larger of
+	/// the output element's <c>minOutputTemperature</c> and the inputs' mass*cp-weighted average
+	/// temperature -- their total enthalpy divided by their total heat capacity, or 0 when that is
+	/// zero. Two independent non-conservations come out of that line, and neither is a
 	/// per-building tuning mistake:
 	///
 	/// <list type="number">
@@ -330,7 +325,7 @@ namespace OniFramework
 		/// <summary>
 		/// Build the output profile for one converter at a given scale. <paramref name="scale"/>
 		/// converts a config's per-second mass rate into the mass actually emitted by this
-		/// conversion -- vanilla's <c>OutputMultiplier * num * num2</c>.
+		/// conversion -- vanilla's output multiplier times the tick's speed and supply factors.
 		/// </summary>
 		public static OutputProfile Profile(ElementConverter converter, float scale, float calibrationK)
 		{
@@ -734,8 +729,8 @@ namespace OniFramework
 		/// The mass*cp-weighted temperature of everything in storage that this recipe consumes,
 		/// in kelvin, and false if there is nothing to weigh.
 		///
-		/// This mirrors vanilla's own accumulation -- <c>num12 = mass * specificHeatCapacity</c>,
-		/// <c>num7 += num12 * Temperature</c> -- but over each item's <b>whole</b> mass rather
+		/// This mirrors vanilla's own accumulation -- each input adds its mass times its specific heat
+		/// capacity, times its temperature, to the inputs' enthalpy -- but over each item's <b>whole</b> mass rather
 		/// than over the throttled amount the tick would take. The gate asks whether the
 		/// material is hot enough, and that does not depend on how much of it this particular
 		/// tick would consume. It reads storage and writes nothing.
@@ -866,8 +861,8 @@ namespace OniFramework
 
 		// ------------------------------------------------------------------ the patched call
 		//
-		// This replaces the single `Mathf.Max(outputElement.minOutputTemperature, num13)` call
-		// inside ElementConverter.ConvertMass. The two originals stay on the stack and the
+		// This replaces the single max of the output's minimum temperature and the inputs' average
+		// temperature inside ElementConverter.ConvertMass. The two originals stay on the stack and the
 		// transpiler pushes the four extra arguments after them, so the argument order here is
 		// the stack order there.
 
@@ -876,10 +871,10 @@ namespace OniFramework
 		/// <c>ElementConverter.ConvertMass</c> in place of its <c>Mathf.Max</c>.
 		/// </summary>
 		/// <param name="floorK">Vanilla's <c>outputElement.minOutputTemperature</c>.</param>
-		/// <param name="inputTemperature">Vanilla's <c>num13</c>.</param>
+		/// <param name="inputTemperature">Vanilla's mass*cp-weighted average input temperature.</param>
 		/// <param name="converter">The converter running the recipe.</param>
-		/// <param name="inputHeatCapacity">Vanilla's <c>num8</c>.</param>
-		/// <param name="outputMass">Vanilla's <c>num15</c> for this output -- the mass actually
+		/// <param name="inputHeatCapacity">Vanilla's total heat capacity of the inputs.</param>
+		/// <param name="outputMass">Vanilla's mass for this output -- the mass actually
 		/// being emitted, from which the conversion's scale is recovered.</param>
 		/// <param name="output">The output entry being written.</param>
 		public static float OutputTemperature(float floorK, float inputTemperature,
@@ -894,7 +889,7 @@ namespace OniFramework
 				}
 
 				// Recover the conversion's scale from this output's own mass. Vanilla computes
-				// num15 = massGenerationRate * OutputMultiplier * num * num2, so dividing it
+				// this output's mass as its generation rate times the same shared factors, so dividing it
 				// back out gives the factor every other output shares -- which is why no extra
 				// local has to be lifted out of the method for the speed multiplier or the
 				// supply-limited fraction.
@@ -1034,16 +1029,16 @@ namespace OniFramework
 		/// Verified against the IL of build 744825, where they resolve to locals 7, 27 and 29:
 		///
 		/// <list type="bullet">
-		/// <item><c>num8</c>, the inputs' heat capacity: the divisor of the one division in the
+		/// <item>the inputs' heat capacity: the divisor of the one division in the
 		/// method whose two operands are both locals and whose result is stored straight into a
 		/// local. There are four <c>div</c> instructions in <c>ConvertMass</c> and only this
-		/// shape picks out <c>num7 / num8</c> -- <c>num5 / num3</c> feeds an <c>add</c>, and the
+		/// shape picks out enthalpy over heat capacity -- another division of two locals feeds an <c>add</c>, and the
 		/// other two divide something that is not a local.</item>
 		/// <item><c>outputElement</c>: the local loaded to read
 		/// <c>OutputElement.accumulator</c>. There are two <c>Accumulators.Accumulate</c> calls
 		/// in the method; the input-side one reads <c>ConsumedElement.Accumulator</c>, a
 		/// different field on a different type, so the field identity separates them.</item>
-		/// <item><c>num15</c>, this output's mass: the second argument of that same call.</item>
+		/// <item>this output's mass: the second argument of that same call.</item>
 		/// </list>
 		///
 		/// Every anchor is required to match exactly once. If one is missing, or matches twice,
@@ -1061,7 +1056,7 @@ namespace OniFramework
 		{
 			List<CodeInstruction> code = new List<CodeInstruction>(instructions);
 
-			// ---- num8: the divisor of "num13 = num7 / num8"
+			// ---- the inputs' heat capacity: the divisor of "average temperature = enthalpy / heat capacity"
 			CodeInstruction divisorLoad = null;
 			int divisorMatches = 0;
 			for (int i = 2; i + 1 < code.Count; i++)
@@ -1090,7 +1085,7 @@ namespace OniFramework
 					+ "anchors from the current game assembly before shipping.");
 			}
 
-			// ---- outputElement and num15: the output-side Accumulate call
+			// ---- outputElement and the output's mass: the output-side Accumulate call
 			MethodInfo accumulate = AccessTools.Method(
 				typeof(Accumulators), "Accumulate",
 				new Type[] { typeof(HandleVector<int>.Handle), typeof(float) });
@@ -1113,7 +1108,7 @@ namespace OniFramework
 				{
 					continue;
 				}
-				// ... ldloc outputElement ; ldfld accumulator ; ldloc num15 ; callvirt Accumulate
+				// ... ldloc outputElement ; ldfld accumulator ; ldloc <output mass> ; callvirt Accumulate
 				if (!IsLoadLocal(code[i - 1]))
 				{
 					continue;
@@ -1135,7 +1130,7 @@ namespace OniFramework
 			{
 				throw new InvalidOperationException(
 					"ConversionEnthalpy expected exactly one output-side "
-					+ "'accumulators.Accumulate(outputElement.accumulator, num15)' call in "
+					+ "Accumulate call (the output element's accumulator and the output's mass) in "
 					+ "ElementConverter.ConvertMass, which is where the output entry and its mass are "
 					+ "identified, and found " + accumulateMatches + ". The method has been "
 					+ "rewritten; re-derive the anchors from the current game assembly before shipping.");

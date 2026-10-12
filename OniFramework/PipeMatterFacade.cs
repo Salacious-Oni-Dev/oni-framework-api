@@ -305,6 +305,15 @@ namespace OniFramework
 							+ "A tile that can hold two substances at once needs a list here.");
 					}
 				}
+				else if (ElementLoader.elements[elementIdx].IsSolid)
+				{
+					// Solid arriving on top of the same solid is as much "formed" as the first
+					// arrival counted at the bottom of this method. Before this, only that
+					// first arrival was counted, so a liquid line freezing tick after tick
+					// reported 0.259 kg formed against 4.174 kg of ice held in one test:
+					// one freeze quantum per tile, and nothing after it.
+					NoteSolidFormed(gasConduit, addedMassKg);
+				}
 
 				float cp = ElementLoader.elements[intoIdx].specificHeatCapacity;
 				float hcExisting = existing.MassKg * cp;
@@ -800,6 +809,154 @@ namespace OniFramework
 		}
 
 		/// <summary>
+		/// Absolute joules <see cref="ExchangeHeatWithNetwork"/> has moved between device bodies
+		/// and their conduit networks, both directions summed. Like
+		/// <see cref="BoiledInLiquidConduitKg"/>, never reset -- a running total for the process.
+		///
+		/// </summary>
+		public static double DeviceNetworkHeatExchangedJ { get; private set; }
+
+		/// <summary>Set once the conservation check in <see cref="ExchangeHeatWithNetwork"/> has
+		/// reported, so a persistent violation writes one line rather than one per tick.</summary>
+		private static bool reportedExchangeLoss;
+
+		/// <summary>
+		/// THE HEAT HALF OF A DEVICE'S COUPLING TO ITS NETWORK. A device that keeps
+		/// its own store -- a tank, a vessel, any body with one temperature -- and is connected to a
+		/// conduit run at <paramref name="cell"/> closes <paramref name="fraction"/> of the
+		/// temperature gap between itself and that run. Returns the body's new temperature; the
+		/// caller writes it back to its own store. <paramref name="joulesToNetwork"/> is the heat
+		/// that went INTO the run (negative when the run was the hotter side).
+		///
+		/// WHY IT EXISTS. Stationeers couples a device's internal atmosphere to its pipe network
+		/// once per atmospheric tick: both gas mixtures are pooled and split back by volume, and
+		/// because Stationeers scales a mole's energy with its quantity, the device and the network leave every tick
+		/// at ONE temperature. ONI's tanks match the mass half of that already (a volume-equalising
+		/// exchange through <c>ConduitFlow</c>), but heat only moved with the mass the exchange
+		/// moved, so once the volumes were level nothing carried heat at all: a boil inside the
+		/// line cooled the line and left the tank where it was (in one test: pipe
+		/// 295.52 K against tank 299.37 K, energy closed, nothing pulling them together). This is
+		/// that missing half.
+		///
+		/// THE TERM. With C_b the body's heat capacity, C_n the run's (contents plus trapped store,
+		/// the same weights <see cref="BillLatentHeatToNetwork(int[], bool, ConduitFlow, float)"/>
+		/// uses) and T_n the run's heat-capacity-weighted temperature:
+		/// <c>Q = fraction * C_b*C_n/(C_b+C_n) * (T_b - T_n)</c>. <paramref name="fraction"/> 1 is
+		/// Stationeers' complete mix: both sides end at <c>(C_b*T_b + C_n*T_n)/(C_b+C_n)</c>.
+		/// Below 1 it is a finite thermal link, equivalent to a conductance of
+		/// <c>fraction * C_b*C_n/(C_b+C_n) / dt</c> W/K for a caller ticking every dt seconds;
+		/// clamped to [0, 1], since past 1 the gap would overshoot.
+		///
+		/// ENERGY. The body gives up exactly Q and the run is billed exactly Q through
+		/// <see cref="BillLatentHeatToNetwork(int[], bool, ConduitFlow, float)"/> -- a uniform
+		/// delta, so a levelled run lands on one temperature and an unlevelled one keeps its
+		/// per-tile gradients (ONI conduits are per-tile; Stationeers' network is one body). The
+		/// sum C_b*T_b + sum(C_tile*T_tile) is checked before and after; a miss beyond float noise
+		/// is logged once per session.
+		///
+		/// Does nothing, and returns <paramref name="bodyTemperatureK"/>, when there is no conduit
+		/// at the cell, the body or the run has no heat capacity, or the fraction is 0.
+		/// </summary>
+		public static float ExchangeHeatWithNetwork(int cell, bool gasConduit,
+			float bodyHeatCapacityJPerK, float bodyTemperatureK, float fraction,
+			out float joulesToNetwork)
+		{
+			joulesToNetwork = 0f;
+			if (!(bodyHeatCapacityJPerK > 0f) || !(bodyTemperatureK > 0f) || !(fraction > 0f)
+				|| !Grid.IsValidCell(cell) || Game.Instance == null)
+			{
+				return bodyTemperatureK;
+			}
+			ConduitFlow flow = gasConduit ? Game.Instance.gasConduitFlow : Game.Instance.liquidConduitFlow;
+			if (flow == null || !flow.HasConduit(cell))
+			{
+				return bodyTemperatureK;
+			}
+			fraction = Mathf.Min(fraction, 1f);
+
+			PipeContentType contentType = gasConduit ? PipeContentType.Gas : PipeContentType.Liquid;
+			int[] cells = PipeNetworkFacade.TryGetNetworkState(cell, contentType,
+					out PipeNetworkState state) && state.Cells != null && state.Cells.Length > 0
+				? state.Cells
+				: new int[] { cell };
+
+			double networkHeatBeforeJ = NetworkHeatJ(cells, gasConduit, flow, out double networkCapacityJPerK);
+			if (!(networkCapacityJPerK > 0.0))
+			{
+				return bodyTemperatureK;
+			}
+			double networkK = networkHeatBeforeJ / networkCapacityJPerK;
+			double reducedJPerK = bodyHeatCapacityJPerK * networkCapacityJPerK
+				/ (bodyHeatCapacityJPerK + networkCapacityJPerK);
+			float q = (float)(fraction * reducedJPerK * (bodyTemperatureK - networkK));
+			if (q == 0f || float.IsNaN(q) || float.IsInfinity(q))
+			{
+				return bodyTemperatureK;
+			}
+
+			if (!BillLatentHeatToNetwork(cells, gasConduit, flow, q))
+			{
+				return bodyTemperatureK;
+			}
+			float nextBodyK = bodyTemperatureK - q / bodyHeatCapacityJPerK;
+			joulesToNetwork = q;
+			DeviceNetworkHeatExchangedJ += System.Math.Abs(q);
+
+			double networkHeatAfterJ = NetworkHeatJ(cells, gasConduit, flow, out double _);
+			double before = (double)bodyHeatCapacityJPerK * bodyTemperatureK + networkHeatBeforeJ;
+			double after = (double)bodyHeatCapacityJPerK * nextBodyK + networkHeatAfterJ;
+			// Float noise: the body's temperature is a float, so its own rounding alone is
+			// C_b * T_b * 2^-24 -- about 100 J on a 1264 kg water tank at 300 K.
+			double toleranceJ = System.Math.Max(1.0, before * 1e-6);
+			if (System.Math.Abs(after - before) > toleranceJ && !reportedExchangeLoss)
+			{
+				reportedExchangeLoss = true;
+				FrameworkLog.Error(string.Format(
+					"ExchangeHeatWithNetwork did not conserve energy: cell {0}, {1} run of {2} cell(s), "
+					+ "body {3:F1} J/K at {4:F3} K -> {5:F3} K, run {6:F1} J/K at {7:F3} K, Q {8:F1} J, "
+					+ "{9:F1} J before, {10:F1} J after (tolerance {11:F1} J). Reported once per session.",
+					cell, gasConduit ? "gas" : "liquid", cells.Length, bodyHeatCapacityJPerK,
+					bodyTemperatureK, nextBodyK, networkCapacityJPerK, networkK, q, before, after,
+					toleranceJ));
+			}
+			return nextBodyK;
+		}
+
+		/// <summary>The run's sensible heat sum(C*T) in J against 0 K, contents plus trapped store,
+		/// and its heat capacity in J/K -- the same two parts
+		/// <see cref="NetworkTileHeatCapacityJPerK"/> weighs.</summary>
+		private static double NetworkHeatJ(int[] cells, bool gasConduit, ConduitFlow flow,
+			out double heatCapacityJPerK)
+		{
+			Dictionary<int, TrappedMatter> store = Store(gasConduit);
+			double heatJ = 0.0;
+			heatCapacityJPerK = 0.0;
+			for (int i = 0; i < cells.Length; i++)
+			{
+				int cell = cells[i];
+				ConduitFlow.ConduitContents contents = flow.GetContents(cell);
+				if (contents.mass > 0f && contents.element != SimHashes.Vacuum)
+				{
+					Element element = ElementLoader.FindElementByHash(contents.element);
+					if (element != null)
+					{
+						double c = (double)contents.mass * element.specificHeatCapacity * GramsPerKilogram;
+						heatCapacityJPerK += c;
+						heatJ += c * contents.temperature;
+					}
+				}
+				if (store.TryGetValue(cell, out TrappedMatter matter) && matter.MassKg > 0f)
+				{
+					double c = (double)matter.MassKg
+						* ElementLoader.elements[matter.ElementIdx].specificHeatCapacity * GramsPerKilogram;
+					heatCapacityJPerK += c;
+					heatJ += c * matter.TemperatureK;
+				}
+			}
+			return heatJ;
+		}
+
+		/// <summary>
 		/// One tile's share of the network's heat capacity (J/K): the conduit's own contents plus
 		/// whatever is standing in it, because in the body this models those are the same body.
 		/// </summary>
@@ -883,6 +1040,26 @@ namespace OniFramework
 		private static bool TryGetLiquidHeadspacePressurePa(int[] cells,
 			float liquidVolumeLitres, out float pressurePa)
 		{
+			return TryGetLiquidHeadspace(cells, liquidVolumeLitres, out float _, out bool hasGas,
+				out pressurePa) && hasGas;
+		}
+
+		/// <summary>
+		/// The run's headspace volume, and the pressure of the gas standing in it. True whenever
+		/// there IS a headspace, gas or no gas: an empty headspace is a volume at 0 Pa, which is
+		/// what the boil's saturation cap (<see cref="TickNetworkPhaseChange"/>) needs to know --
+		/// how much vapour the space can take before it is saturated. The pressure-only overload
+		/// above keeps its own contract (false when there is no gas), through
+		/// <paramref name="hasGas"/>.
+		///
+		/// False, as before, when the run has no headspace, or when the sim could not compute
+		/// the pressure of the gas it does hold.
+		/// </summary>
+		private static bool TryGetLiquidHeadspace(int[] cells, float liquidVolumeLitres,
+			out float headspaceM3, out bool hasGas, out float pressurePa)
+		{
+			headspaceM3 = 0f;
+			hasGas = false;
 			pressurePa = 0f;
 			if (cells == null || cells.Length == 0)
 			{
@@ -894,12 +1071,13 @@ namespace OniFramework
 			occupiedM3 += TrappedLiquidLitres(gasConduit: false, cells: cells)
 				/ LitresPerCubicMetre;
 
-			float headspaceM3 = capacityM3 - occupiedM3;
+			headspaceM3 = capacityM3 - occupiedM3;
 			if (headspaceM3 <= 0f)
 			{
 				// A completely liquid-full run has no gas volume at all. Physically this is where
 				// a real line would be building hydraulic pressure instead, which is ONI's own
 				// overpressure hazard and not this function's business.
+				headspaceM3 = 0f;
 				return false;
 			}
 
@@ -926,9 +1104,10 @@ namespace OniFramework
 
 			if (totalGasKg <= 0f)
 			{
-				return false;
+				return true;
 			}
 
+			hasGas = true;
 			float temperatureK = weightedTemperature / totalGasKg;
 			return GasMixtureFacade.TryComputePressure(elementIdx.ToArray(), massKg.ToArray(),
 				temperatureK, headspaceM3, out pressurePa);
@@ -963,6 +1142,11 @@ namespace OniFramework
 		/// temperature and the latent heat is then billed across the whole network's shared body
 		/// (see <see cref="BillLatentHeatToNetwork(int[], bool, ConduitFlow, float)"/>), which is
 		/// the accounting Mod 1's condensation path already settled on after two wrong answers.
+		///
+		/// A LIQUID RUN'S BOIL IS ALSO CAPPED AT SATURATION: the run boils at
+		/// most the vapour that brings its headspace to the liquid's saturation pressure, the
+		/// <c>maxQuantity</c> half of the same Stationeers function. See
+		/// <see cref="ApplySaturationCappedBoils"/>. A gas run's condensation is unchanged.
 		///
 		/// OVERLAP WITH THE EVENT PATH is possible and benign: a gas line cold enough to trip
 		/// vanilla's flat threshold will have both paths convert on the same tick, each at the
@@ -1020,6 +1204,8 @@ namespace OniFramework
 			// the clamp resolves it to the fluid's freezing point, so an unpressurised line
 			// boils, which is the behaviour Stationeers warns players about.
 			float pressurePa;
+			float headspaceM3 = 0f;
+			bool haveHeadspace = false;
 			if (gasConduit)
 			{
 				pressurePa = state.PressurePa;
@@ -1030,10 +1216,29 @@ namespace OniFramework
 			}
 			else
 			{
-				TryGetLiquidHeadspacePressurePa(state, out pressurePa);
+				haveHeadspace = TryGetLiquidHeadspace(state.Cells, state.LiquidVolumeLitres,
+					out headspaceM3, out bool hasGas, out pressurePa);
+				if (!hasGas)
+				{
+					pressurePa = 0f;
+				}
 			}
 
 			float convertedTotalKg = 0f;
+
+			// A liquid run's boils are PROPOSED here and carried out below, once the whole run has
+			// been seen, because the saturation cap is a property of the run and not of a tile.
+			// Static scratch, cleared per call: this pass runs on the main thread only
+			// (PipeStressMonitor's sweep), and nothing it calls re-enters it.
+			List<BoilProposal> boils = null;
+			List<LiquidBody> bodies = null;
+			if (!gasConduit)
+			{
+				boils = BoilScratch;
+				bodies = BodyScratch;
+				boils.Clear();
+				bodies.Clear();
+			}
 
 			foreach (int c in state.Cells)
 			{
@@ -1047,6 +1252,14 @@ namespace OniFramework
 				if (element == null)
 				{
 					continue;
+				}
+
+				// Every tile of a liquid joins its species' body, boiling or not: the body's
+				// temperature is the one the cap evaluates the curve at, as Stationeers' one
+				// Atmosphere holds one Water mole at one temperature.
+				if (!gasConduit && element.IsLiquid)
+				{
+					AddToBody(bodies, contents.element, contents.mass, contents.temperature);
 				}
 
 				// The element this becomes on the other side of the boundary. Klei stores both
@@ -1093,8 +1306,21 @@ namespace OniFramework
 					continue;
 				}
 
+				if (!gasConduit)
+				{
+					boils.Add(new BoilProposal(c, contents, product, convertedMassKg,
+						latentHeatJPerKg));
+					continue;
+				}
+
 				convertedTotalKg += ApplyContentsConversion(gasConduit, flow, c, contents, product,
 					convertedMassKg, latentHeatJPerKg);
+			}
+
+			if (!gasConduit && boils.Count > 0)
+			{
+				convertedTotalKg += ApplySaturationCappedBoils(boils, bodies, flow, haveHeadspace,
+					headspaceM3, pressurePa, Mathf.Clamp01(ratePerSecond * tickSeconds));
 			}
 
 			// The return leg. Without it the liquid branch above is a one-way pump: every tick it
@@ -1110,6 +1336,224 @@ namespace OniFramework
 			}
 
 			return convertedTotalKg;
+		}
+
+		/// <summary>One liquid tile's proposed boil, before the run's saturation cap.</summary>
+		private readonly struct BoilProposal
+		{
+			public readonly int Cell;
+			public readonly ConduitFlow.ConduitContents Contents;
+			public readonly Element Product;
+			public readonly float ConvertedMassKg;
+			public readonly float LatentHeatJPerKg;
+
+			public BoilProposal(int cell, ConduitFlow.ConduitContents contents, Element product,
+				float convertedMassKg, float latentHeatJPerKg)
+			{
+				Cell = cell;
+				Contents = contents;
+				Product = product;
+				ConvertedMassKg = convertedMassKg;
+				LatentHeatJPerKg = latentHeatJPerKg;
+			}
+		}
+
+		/// <summary>One liquid species' share of a run: its mass and mass-weighted temperature.</summary>
+		private struct LiquidBody
+		{
+			public SimHashes Element;
+			public float MassKg;
+			public float MassTemperatureKgK;
+		}
+
+		// TickNetworkPhaseChange's scratch, reused so a liquid run's sweep allocates nothing.
+		// Main thread only.
+		private static readonly List<BoilProposal> BoilScratch = new List<BoilProposal>();
+		private static readonly List<LiquidBody> BodyScratch = new List<LiquidBody>();
+
+		private static void AddToBody(List<LiquidBody> bodies, SimHashes element, float massKg,
+			float temperatureK)
+		{
+			for (int i = 0; i < bodies.Count; i++)
+			{
+				LiquidBody b = bodies[i];
+				if (b.Element == element)
+				{
+					b.MassKg += massKg;
+					b.MassTemperatureKgK += massKg * temperatureK;
+					bodies[i] = b;
+					return;
+				}
+			}
+			bodies.Add(new LiquidBody
+			{
+				Element = element,
+				MassKg = massKg,
+				MassTemperatureKgK = massKg * temperatureK,
+			});
+		}
+
+		/// <summary>
+		/// Total mass the saturation cap has withheld from boiling in liquid runs: what the
+		/// tiles' own sensible heat proposed, less what the cap let through. Like
+		/// <see cref="BoiledInLiquidConduitKg"/>, never reset -- a running total for the process. Zero while every
+		/// run's headspace is below saturation by more than a tick's boil; growing while a run
+		/// sits at it.
+		/// </summary>
+		public static float BoilWithheldBySaturationKg { get; private set; }
+
+		/// <summary>
+		/// THE SATURATION CAP on a liquid run's boil -- the half of Stationeers' liquid phase change
+		/// (its <c>maxQuantity</c>) this pass used to miss.
+		///
+		/// Stationeers bounds a liquid's boil twice. Its own sensible heat above the boiling point
+		/// pays for at most so much vapour, which <see cref="GasMixtureFacade.ComputePhaseChangeStep"/>
+		/// already reproduces. And the gas space above it can take at most the vapour that raises
+		/// it from its present pressure to the liquid's saturation pressure:
+		/// <c>maxQuantity = IdealGas.Quantity(EvaporationPressureClamped(T) - P, V_gas, T)</c>
+		/// (Mole.cs, the liquid case), with P and V_gas the atmosphere's gas pressure and gas
+		/// volume (<c>Atmosphere.StateChange</c> passes <c>PressureGasses</c>,
+		/// <c>GetGasVolume()</c>) -- here the run's headspace, the same two numbers
+		/// <see cref="TryGetLiquidHeadspacePressurePa(PipeNetworkState, out float)"/> reads. Only
+		/// the first bound was here, so an unpressurised run boiled until its sensible heat ran
+		/// out rather than until its headspace was saturated: one test read 23620 Pa of
+		/// steam over 300 K water whose curve says 14309 Pa.
+		///
+		/// Same order as <c>StateChangeLiquid</c>: the cap applies to the energy-bounded amount
+		/// and the 10 % ratio after it, so a tick boils at most <paramref name="ratio"/> of the
+		/// deficit and the headspace approaches saturation rather than jumping to it. The tiles
+		/// were each proposed at that ratio already, so the cap is <c>ratio * maxQuantity</c>
+		/// over their sum, shared in proportion. Two Stationeers exceptions kept: no cap at all
+		/// when the body is hotter than its critical temperature (<c>MaxLiquidTemperature</c>),
+		/// nor when the headspace is already at or above the saturation pressure (the boil test
+		/// above has then only been passed through the clamps).
+		///
+		/// Per SPECIES, as Stationeers caps each liquid mole separately against the same P and
+		/// V. A body with no molecular mass in the registry is left uncapped, which is this
+		/// pass's behaviour before 0.104, rather than capped with Klei's atomic one.
+		///
+		/// Returns the mass boiled.
+		/// </summary>
+		private static float ApplySaturationCappedBoils(List<BoilProposal> boils,
+			List<LiquidBody> bodies, ConduitFlow flow, bool haveHeadspace, float headspaceM3,
+			float pressurePa, float ratio)
+		{
+			float boiledKg = 0f;
+			float gasConstant = SimTunables.GetFloat(SimTunable.GasConstantR, Bubbles.GasConstant);
+
+			foreach (LiquidBody body in bodies)
+			{
+				float proposedKg = 0f;
+				foreach (BoilProposal b in boils)
+				{
+					if (b.Contents.element == body.Element)
+					{
+						proposedKg += b.ConvertedMassKg;
+					}
+				}
+				if (proposedKg <= 0f)
+				{
+					continue;
+				}
+
+				float scale = SaturationScale(body, proposedKg, haveHeadspace, headspaceM3,
+					pressurePa, ratio, gasConstant);
+				if (scale < 1f)
+				{
+					BoilWithheldBySaturationKg += proposedKg * (1f - scale);
+				}
+				if (scale <= 0f)
+				{
+					continue;
+				}
+
+				foreach (BoilProposal b in boils)
+				{
+					if (b.Contents.element != body.Element)
+					{
+						continue;
+					}
+					// Read the tile again rather than reuse what was proposed against: an earlier
+					// conversion in this loop can have billed its latent heat here (the
+					// network-wide fallback of BillLatentHeatToCell), and writing the proposal's
+					// copy back would undo that heat.
+					ConduitFlow.ConduitContents now = flow.GetContents(b.Cell);
+					if (now.element != b.Contents.element || now.mass <= 0f)
+					{
+						continue;
+					}
+					float convertedMassKg = Mathf.Min(b.ConvertedMassKg * scale, now.mass);
+					if (convertedMassKg <= 0f)
+					{
+						continue;
+					}
+					boiledKg += ApplyContentsConversion(false, flow, b.Cell, now, b.Product,
+						convertedMassKg, b.LatentHeatJPerKg);
+				}
+			}
+
+			return boiledKg;
+		}
+
+		/// <summary>
+		/// The fraction of a species' proposed boil the saturation cap lets through, in [0, 1].
+		/// See <see cref="ApplySaturationCappedBoils"/>.
+		/// </summary>
+		private static float SaturationScale(LiquidBody body, float proposedKg, bool haveHeadspace,
+			float headspaceM3, float pressurePa, float ratio, float gasConstant)
+		{
+			if (body.MassKg <= 0f)
+			{
+				return 1f;
+			}
+			float temperatureK = body.MassTemperatureKgK / body.MassKg;
+
+			// Stationeers: Temperature > MaxLiquidTemperature() -> maxQuantity = Quantity.
+			if (MaterialPropertyRegistry.TryGetCriticalTemperatureK(body.Element, out float criticalK)
+				&& temperatureK > criticalK)
+			{
+				return 1f;
+			}
+
+			if (!MaterialPropertyRegistry.TryGetSaturationPressureClampedPa(body.Element,
+					temperatureK, out float saturationPa)
+				|| !MaterialPropertyRegistry.TryGetMolecularMassGPerMol(body.Element,
+					out float molecularMassGPerMol) || molecularMassGPerMol <= 0f
+				|| temperatureK <= 0f || gasConstant <= 0f)
+			{
+				return 1f;
+			}
+
+			// Stationeers: maxQuantity stays Quantity unless pressure < the saturation pressure.
+			if (!(pressurePa < saturationPa))
+			{
+				return 1f;
+			}
+
+			// No gas space at all: nothing can boil into it (Stationeers: Quantity(dP, 0, T) = 0, so
+			// StateChangeLiquid's num is infinite and nothing converts). A BEHAVIOUR CHANGE from
+			// before 0.104, when a full run boiled at P = 0 into the trapped store -- reachable only
+			// by a liquid lighter than 500 kg/m3 (10 kg per 20 L tile), e.g. liquid methane or
+			// hydrogen; water at 10 kg leaves half of every tile as headspace. A gas space whose
+			// pressure the sim could not compute is left uncapped instead -- an unknown P is not a
+			// saturated one.
+			if (headspaceM3 <= 0f)
+			{
+				return 0f;
+			}
+			if (!haveHeadspace)
+			{
+				return 1f;
+			}
+
+			double deficitMol = (saturationPa - pressurePa) * (double)headspaceM3
+				/ (gasConstant * (double)temperatureK);
+			double allowedKg = ratio * deficitMol * molecularMassGPerMol / GramsPerKilogram;
+			if (allowedKg >= proposedKg)
+			{
+				return 1f;
+			}
+			return allowedKg > 0.0 ? (float)(allowedKg / proposedKg) : 0f;
 		}
 
 		/// <summary>

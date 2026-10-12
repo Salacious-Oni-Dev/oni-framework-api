@@ -65,6 +65,15 @@ namespace OniFramework
 
 		/// <summary>A <c>MassConsumption</c> message; the record's id is its callback index.</summary>
 		MassConsumption = 1,
+
+		/// <summary>Only on <c>sim.extra_disease_consumed</c>: germs of a cell's
+		/// other diseases that left with an ore record (<c>spawnOreInfo</c>), which names one
+		/// disease. The record's id is the ore's game cell.</summary>
+		HandedOffOre = 2,
+
+		/// <summary>Only on <c>sim.extra_disease_consumed</c>: the same for a
+		/// falling-liquid record. The record's id is its game cell.</summary>
+		HandedOffFallingLiquid = 3,
 	}
 
 	/// <summary>One record on <c>sim.liquid_payload_released</c>: payload whose liquid left

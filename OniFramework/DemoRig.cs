@@ -69,7 +69,8 @@ namespace OniFramework
 		///
 		/// Everything else here is a menu or a readout addressed to a player who is playing, not
 		/// to a viewer watching a measurement: the build menu, the management and overlay menus,
-		/// the tool bar, the resource list, the date/cycle readout and the top-left meters.
+		/// the tool bar, the resource list, the date/cycle readout, the top-left meters, and the
+		/// colony diagnostics and pinned resources on the right.
 		///
 		/// Deactivates the GameObject rather than destroying anything, so nothing about the save
 		/// is changed and the HUD comes back with a reload.
@@ -86,6 +87,11 @@ namespace OniFramework
 			HideScreen(Object.FindFirstObjectByType<TopLeftControlScreen>());
 			HideScreen(Object.FindFirstObjectByType<MeterScreen>());
 			HideScreen(Object.FindFirstObjectByType<DateTime>());
+			// The right-hand colony readouts, which a rig that built the HUD with --rig-keep-hud
+			// has and a HUD-less canvas never had: they showed through Mod 5's first recorded
+			// showcases.
+			HideScreen(Object.FindFirstObjectByType<ColonyDiagnosticScreen>());
+			HideScreen(Object.FindFirstObjectByType<PinnedResourcesPanel>());
 		}
 
 		/// <summary>

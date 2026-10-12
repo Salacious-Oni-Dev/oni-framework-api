@@ -12,17 +12,9 @@ namespace OniFramework
 	///
 	/// THE VANILLA RULE, and why it is right for vanilla. Every building with an output conduit
 	/// type gets a <c>RequireOutputs</c> from <c>BuildingLoader.CreateBuildingComplete</c>. Its
-	/// test is not what the flag name suggests:
-	///
-	/// <code>
-	/// private bool OutputPipeIsEmpty() {
-	///     if (ignoreFullPipe) return true;
-	///     bool result = true;
-	///     if (connected) result = GetConduitFlow().IsConduitEmpty(utilityCell);
-	///     return result;
-	/// }
-	/// // ConduitFlow.IsConduitEmpty(cell) => grid[cell].contents.mass &lt;= 0f
-	/// </code>
+	/// test is not what the flag name suggests. Unless the building ignores a full pipe, it passes
+	/// only when the output tile of a connected pipe holds no mass at all: any mass in the tile,
+	/// however little, counts as full.
 	///
 	/// <c>pipesHaveRoom</c> is a <c>Flag.Type.Requirement</c>, so a false there makes the building
 	/// non-operational outright. In vanilla that is correct: a vanilla consumer runs at

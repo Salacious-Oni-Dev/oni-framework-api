@@ -238,6 +238,26 @@ namespace OniFramework
 			public double CellEnergyCarriedKJ;
 
 			/// <summary>
+			/// Field 41: <c>kModifyMixtureCellEnergy</c> payments the addressed cell could not take
+			/// because it held no more than the sim's mass floor (or no heat capacity), kJ,
+			/// cumulative. Diagnostic and in no sum: with the split buckets nothing it
+			/// counts is deleted -- it went to <see cref="OnizHandedKJ"/> or
+			/// <see cref="OnizCarriedKJ"/>. Zero unless <see cref="HasOnizBuckets"/>.
+			/// </summary>
+			public double OnizUnlandedMassKJ;
+			/// <summary>Field 42: the part of <c>kModifyMixtureCellEnergy</c> payments the
+			/// [1 K, MaxTemperature] clamp cut off the addressed cell, kJ, cumulative. Diagnostic,
+			/// like <see cref="OnizUnlandedMassKJ"/>.</summary>
+			public double OnizUnlandedClampKJ;
+			/// <summary>Field 43: what of fields 41 and 42 landed in the cell's gas neighbours, kJ,
+			/// cumulative. Already inside <see cref="CellEnergyMsgKJ"/> (the vanilla share).</summary>
+			public double OnizHandedKJ;
+			/// <summary>Field 44: what of fields 41 and 42 no neighbour could take and the cell's
+			/// carry now holds for its next payment, kJ, cumulative. Already inside
+			/// <see cref="CellEnergyCarriedKJ"/>, the stock.</summary>
+			public double OnizCarriedKJ;
+
+			/// <summary>
 			/// How many fields the DLL actually published into this snapshot. Fields past this
 			/// index are left at zero and mean "not reported", which is not the same as "zero
 			/// kilojoules" -- see <see cref="HasExtendedBuckets"/>.
@@ -274,6 +294,13 @@ namespace OniFramework
 			public bool HasCarryBucket
 			{
 				get { return PublishedFieldCount >= CarryFieldCount; }
+			}
+
+			/// <summary>Whether fields 41..44, the <c>kModifyMixtureCellEnergy</c> split, are real.
+			/// False against an older SimDLL.</summary>
+			public bool HasOnizBuckets
+			{
+				get { return PublishedFieldCount >= OnizFieldCount; }
 			}
 
 			/// <summary>The four reservoirs summed -- the quantity that must not move on its own.</summary>
@@ -354,6 +381,7 @@ namespace OniFramework
 
 		// The rounding-carry stock, its own gate for the same reason.
 		internal const int CarryFieldCount = 41;
+		internal const int OnizFieldCount = 45;
 		private static bool unavailable;
 
 		/// <summary>
@@ -372,15 +400,15 @@ namespace OniFramework
 			}
 			// Sized to the WIDEST set this reader knows about, not to the older gate: a buffer
 			// that stopped at 36 would make the DLL's 38 unreadable however many it published.
-			double* fields = stackalloc double[CarryFieldCount];
-			for (int i = 0; i < CarryFieldCount; i++)
+			double* fields = stackalloc double[OnizFieldCount];
+			for (int i = 0; i < OnizFieldCount; i++)
 			{
 				fields[i] = 0.0;
 			}
 			int published;
 			try
 			{
-				published = SIM_DebugEnergyLedger(fields, CarryFieldCount);
+				published = SIM_DebugEnergyLedger(fields, OnizFieldCount);
 			}
 			catch (EntryPointNotFoundException)
 			{
@@ -454,6 +482,13 @@ namespace OniFramework
 			if (published >= CarryFieldCount)
 			{
 				snapshot.CellEnergyCarriedKJ = fields[40];
+			}
+			if (published >= OnizFieldCount)
+			{
+				snapshot.OnizUnlandedMassKJ = fields[41];
+				snapshot.OnizUnlandedClampKJ = fields[42];
+				snapshot.OnizHandedKJ = fields[43];
+				snapshot.OnizCarriedKJ = fields[44];
 			}
 			return true;
 		}

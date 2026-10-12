@@ -51,9 +51,8 @@ namespace OniFramework
 	///
 	/// WHY THE BUILDING BODY, AND NOT THE OUTPUT WATER. Modelled on Stationeers'
 	/// <c>StirlingEngine</c>, whose cold side exchanges with the world atmosphere rather than with
-	/// its own output -- <c>AtmosphereHelper.GetConvectionHeat(atmosphere, _coldSideAtmosphere,
-	/// ColdSideHeatExchangerArea * atmosphere.HeatExchangeRatio())</c> against
-	/// <c>CloneGlobalAtmosphere</c>. The waste heat lands in the room the engine is standing in,
+	/// its own output: its cold-side exchanger convects with the atmosphere around the engine, over
+	/// the exchanger's area scaled by that atmosphere's heat-exchange ratio. The waste heat lands in the room the engine is standing in,
 	/// which is the heat-rejection requirement expressed as a building rather than as a rule. The
 	/// alternative -- rejecting into the output water -- is thermodynamically stricter and was
 	/// considered and rejected: with steam and water both at 4.179 kJ/(kg K) in ONI, the water
@@ -61,11 +60,7 @@ namespace OniFramework
 	/// back to steam and the turbine would stop condensing anything at all.
 	///
 	/// AND WHY IT NEEDS NO NEW MECHANISM. <c>SteamTurbine</c> already refuses to run when
-	/// the building's own temperature exceeds <c>maxBuildingTemperature</c>, 373.15 K:
-	///
-	/// <code>
-	/// building_too_hot = GetComponent&lt;PrimaryElement&gt;().Temperature &gt; maxBuildingTemperature;
-	/// </code>
+	/// the building's own temperature exceeds <c>maxBuildingTemperature</c>, 373.15 K.
 	///
 	/// Vanilla's 87.8 kW rarely makes that gate bind. At 789.8 kW it binds almost at once, and the
 	/// turbine self-throttles until the player carries the heat away. The gameplay this rule
@@ -151,9 +146,9 @@ namespace OniFramework
 
 		/// <summary>
 		/// The energy to hand the turbine's body this tick, in kilojoules. Replaces vanilla's
-		/// <c>num2 * wasteHeatToTurbinePercent</c>.
+		/// full heat times <c>wasteHeatToTurbinePercent</c>.
 		/// </summary>
-		/// <param name="fullHeatKJ">Vanilla's <c>num2</c>: the whole energy removed from the steam
+		/// <param name="fullHeatKJ">Vanilla's full heat: the whole energy removed from the steam
 		/// this tick, kJ. Equal by construction to the difference between the steam taken out of
 		/// gas storage and the water put into liquid storage, so accounting against it is exact
 		/// rather than approximate.</param>
@@ -252,13 +247,13 @@ namespace OniFramework
 		}
 
 		/// <summary>
-		/// Replace <c>num2 * wasteHeatToTurbinePercent</c> with a call to
+		/// Replace the full heat times <c>wasteHeatToTurbinePercent</c> with a call to
 		/// <see cref="RejectedEnergyKJ"/>.
 		///
 		/// ANCHORED ON AN INSTRUCTION SHAPE, NEVER ON AN INDEX. The sequence is
 		/// <c>ldarg.0 / ldfld wasteHeatToTurbinePercent / mul</c>, and the field is loaded exactly
-		/// once in the whole method -- verified against the real IL, where it is IL_0171..IL_0177,
-		/// immediately after <c>ldloc.s 5</c> puts vanilla's <c>num2</c> on the stack and
+		/// once in the whole method -- verified against build 744825, where it comes
+		/// immediately after the full heat is loaded onto the stack and
 		/// immediately before the <c>ProduceEnergy</c> call consumes the product. Requiring
 		/// exactly one match and throwing otherwise is deliberate: a silent no-op here looks
 		/// identical to a working install right up until a colony's heat budget is wrong by
@@ -266,8 +261,8 @@ namespace OniFramework
 		///
 		/// The electricity is read from the local vanilla stores it in, found by shape as well
 		/// rather than by number: the <c>stloc</c> that follows the second
-		/// <c>Mathf.Min(float,float)</c> in the method, which is <c>value = Mathf.Min(
-		/// JoulesToGenerate(...) * (num / pumpKGRate), WattageRating * dt)</c>. The first
+		/// <c>Mathf.Min(float,float)</c> in the method, the smaller of the joules the pumped steam
+		/// can generate and the turbine's rating for the tick. The first
 		/// <c>Mathf.Min</c> is the pumped mass and must not be mistaken for it.
 		/// </summary>
 		public static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
@@ -362,7 +357,7 @@ namespace OniFramework
 					// The ldfld and the mul are replaced wholesale.
 					continue;
 				}
-				// The stack already carries vanilla's num2. Push the turbine and the generated
+				// The stack already carries vanilla's full heat. Push the turbine and the generated
 				// joules after it, then call. Labels and exception blocks are carried over from
 				// the instruction being replaced rather than recreated, so any branch that targeted
 				// this ldarg.0 still lands on one.

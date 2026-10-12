@@ -22,7 +22,7 @@ namespace OniFramework
 	/// <b>THE RULE IS ONE LINE.</b> When mass moves, its dissolved gas moves in the same
 	/// proportion; when mass merges, the payloads add. That is precisely what the sim does on the
 	/// grid, and precisely what vanilla already does for disease inside <c>UpdateConduit</c>
-	/// (<c>(int)(num3 / mass * diseaseCount)</c>). Nothing here invents a second physics: it
+	/// (the germs that move are the moved fraction of the mass times the germ count). Nothing here invents a second physics: it
 	/// extends an existing one past a boundary that only exists because of how ONI stores things.
 	///
 	/// <b>ABSOLUTE KILOGRAMS, NOT A CONCENTRATION</b>. A
@@ -64,6 +64,271 @@ namespace OniFramework
 		/// <summary>Lanes per carrier: the same lane table as <see cref="DissolvedGas"/>, because
 		/// a lane number is what both the save and the sim store.</summary>
 		public const int Lanes = DissolvedGas.Lanes;
+
+		// ---- payloads other than dissolved gas ---------------------------------------------
+		//
+		// THE CARRIAGE WAS NEVER ABOUT GAS. The one-line rule above -- mass moves, its payload moves
+		// in the same proportion -- holds for anything a liquid carries, and the sim already moves
+		// ANY property flagged FollowsLiquidMass through every liquid kernel on the grid. Before
+		// liquid payloads, this class was the one link that only knew `sim.dissolved_mass`, so a
+		// mod's own payload (a sugar, a salt, a dye) rode the grid and died at the pump mouth: its
+		// Consumed record had nobody to hand it to. A payload registered here gets the same ride as
+		// the gas does, through every site this class and DissolvedCargoPatches already shadow.
+		//
+		// HOW. A registered payload is one more LANE, numbered from `Lanes` upwards, in the same
+		// per-carrier arrays. Every transfer here loops over the array it was handed, so a move
+		// moves every lane, gas or not, with no second code path to keep right. What differs is
+		// only the EXIT -- gas goes back to the world as gas, a payload goes to the callback its
+		// owner registered, because only the owner knows what its matter becomes outside a liquid
+		// -- and the LEDGER: every public gas counter (CarriedInKg, DegassedKg, TotalCarriedKg,
+		// PendingKg, InCarriersKg, the credit counters, ConduitTotal, ItemTotal) still counts the
+		// gas lanes and nothing else, so a world with no payload registered is the 0.93 carriage
+		// to the instruction, and a world with one keeps its gas ledger exactly as before.
+		// Payloads have their own counters (PayloadCarriedInKg, PayloadReleasedKg, PayloadCarriedKg).
+		//
+		// CREDITED AT SEND LIKE THE GAS. ConsumeToConduit / ConsumeToItem credit their carrier with
+		// what the source cell holds when they send (Option 1) and let the sim's record
+		// settle the difference. A payload lane takes the same path: waiting for the record would
+		// land it a tick after its water, on a tile the water has already left -- cargo carried by
+		// nothing, the audit's own defect. Its credit counters are its own (PayloadCarriedInKg,
+		// PayloadReconcileShortKg); the gas credit counters stay gas.
+
+		/// <summary>
+		/// Where a payload goes when its carrier cannot keep it: a destroyed pipe, a consumed
+		/// chunk nobody claimed, a timed-out consumer. The owner decides what its matter becomes
+		/// there -- put it back into the liquid on that cell, drop it as a solid, boil it off --
+		/// because this class only knows it is kilograms. It MUST put it somewhere: every call is
+		/// counted in <see cref="PayloadReleasedKg"/>, and a callback that drops it has deleted
+		/// matter. Game thread. <paramref name="cell"/> may be invalid (-1) when the carrier had no
+		/// position left; the owner then picks somewhere.
+		/// </summary>
+		public delegate void PayloadExit(int cell, float kg, float temperatureK);
+
+		/// <summary>How many payloads besides dissolved gas one session can register.</summary>
+		public const int MaxPayloads = 8;
+
+		private static readonly List<string> payloadNames = new List<string>();
+		private static readonly List<PayloadExit> payloadExits = new List<PayloadExit>();
+		private static int[] payloadIndex = new int[MaxPayloads];
+		private static long payloadIndexGeneration = long.MinValue;
+		private static readonly double[] payloadCarriedIn = new double[MaxPayloads];
+		private static readonly double[] payloadReleased = new double[MaxPayloads];
+		private static readonly double[] payloadReconcileShort = new double[MaxPayloads];
+		private static readonly long[] payloadPublishRequestedTick = new long[MaxPayloads];
+
+		// Set by the first carrier array allocated. Every array is Width long from then on, so a
+		// payload registered later would index past the end of every array already made.
+		private static bool widthFrozen;
+
+		/// <summary>
+		/// Lanes per carrier array: the <see cref="Lanes"/> gas lanes, then one per registered
+		/// payload. Equal to <see cref="Lanes"/> in a session that registered none.
+		/// </summary>
+		public static int Width { get { return Lanes + payloadNames.Count; } }
+
+		/// <summary>Payloads registered since the game started.</summary>
+		public static int PayloadCount { get { return payloadNames.Count; } }
+
+		/// <summary>
+		/// Carry the FollowsLiquidMass cell property <paramref name="propertyName"/> (its full
+		/// <c>owner.leaf</c> name, F32, arity 1) through pipes, storage and items, exactly as
+		/// dissolved gas is carried. Returns its lane, <see cref="Lanes"/> or higher, to pass to
+		/// <see cref="ConduitLane"/>, <see cref="ItemLane"/>, <see cref="PayloadCarriedKg"/> and
+		/// the claim's <see cref="ConsumedCargoClaim.TakeLane"/>; or -1, refused, with the reason
+		/// logged.
+		///
+		/// Call it from <c>OnLoad</c>, once per session, before any world exists: it is a NAME,
+		/// resolved to the sim's property index afresh in every world, so it does not belong in
+		/// the <see cref="SimExtRegistrar.Opening"/> window that registers the property itself. A
+		/// call after the first carrier array is allocated is refused. Registering the same name
+		/// twice returns the lane it already has.
+		///
+		/// This is the surface third-party payloads use; nothing about it is specific to the
+		/// flagship mods. Also installs the carriage if nothing has yet -- call
+		/// <see cref="Install"/> as well, it is idempotent.
+		/// </summary>
+		public static int RegisterPayload(string propertyName, PayloadExit exit)
+		{
+			if (string.IsNullOrEmpty(propertyName) || exit == null)
+			{
+				FrameworkLog.Error("DissolvedCargo.RegisterPayload: a payload needs its full "
+					+ "property name and an exit callback. Without an exit, a payload whose carrier "
+					+ "dies has nowhere to go.");
+				return -1;
+			}
+			if (propertyName == DissolvedGas.PropertyName)
+			{
+				FrameworkLog.Error("DissolvedCargo.RegisterPayload: \"" + propertyName
+					+ "\" is the dissolved-gas property, which is carried already.");
+				return -1;
+			}
+			int existing = payloadNames.IndexOf(propertyName);
+			if (existing >= 0)
+			{
+				return Lanes + existing;
+			}
+			if (widthFrozen)
+			{
+				FrameworkLog.Error("DissolvedCargo.RegisterPayload(\"" + propertyName
+					+ "\"): refused, the carriage already holds arrays " + Width + " lanes wide. "
+					+ "Register from OnLoad.");
+				return -1;
+			}
+			if (payloadNames.Count >= MaxPayloads)
+			{
+				FrameworkLog.Error("DissolvedCargo.RegisterPayload(\"" + propertyName
+					+ "\"): refused, " + MaxPayloads + " payloads are registered already.");
+				return -1;
+			}
+			payloadNames.Add(propertyName);
+			payloadExits.Add(exit);
+			int lane = Lanes + payloadNames.Count - 1;
+			FrameworkLog.Info("DissolvedCargo: payload \"" + propertyName + "\" carried on lane "
+				+ lane);
+			return lane;
+		}
+
+		/// <summary>The lane <paramref name="propertyName"/> was registered on, or -1.</summary>
+		public static int PayloadLane(string propertyName)
+		{
+			int i = string.IsNullOrEmpty(propertyName) ? -1 : payloadNames.IndexOf(propertyName);
+			return i < 0 ? -1 : Lanes + i;
+		}
+
+		/// <summary>The property name registered on <paramref name="lane"/>, or null for a gas
+		/// lane or one nothing registered.</summary>
+		public static string PayloadName(int lane)
+		{
+			int i = lane - Lanes;
+			return i >= 0 && i < payloadNames.Count ? payloadNames[i] : null;
+		}
+
+		/// <summary>Kilograms of the payload on <paramref name="lane"/> that consumers took off the
+		/// grid and this class handed to a carrier, since load.</summary>
+		public static double PayloadCarriedInKg(int lane)
+		{
+			int i = lane - Lanes;
+			return i >= 0 && i < payloadNames.Count ? payloadCarriedIn[i] : 0.0;
+		}
+
+		/// <summary>Kilograms of the payload on <paramref name="lane"/> handed to its
+		/// <see cref="PayloadExit"/> since load.</summary>
+		public static double PayloadReleasedKg(int lane)
+		{
+			int i = lane - Lanes;
+			return i >= 0 && i < payloadNames.Count ? payloadReleased[i] : 0.0;
+		}
+
+		/// <summary>The payload twin of <see cref="ReconcileShortKg"/>: kilograms of the payload on
+		/// <paramref name="lane"/> credited at send that a reconciliation could not take back off
+		/// its carrier. Counted twice; must stay near zero.</summary>
+		public static double PayloadReconcileShortKg(int lane)
+		{
+			int i = lane - Lanes;
+			return i >= 0 && i < payloadNames.Count ? payloadReconcileShort[i] : 0.0;
+		}
+
+		/// <summary>
+		/// Kilograms of the payload on <paramref name="lane"/> in every carrier: conduit tiles,
+		/// items, and consumers' parcels waiting for their chunk. The payload twin of
+		/// <see cref="TotalCarriedKg"/>; walks the world, so it is a rig assertion, not a per-frame
+		/// read.
+		/// </summary>
+		public static double PayloadCarriedKg(int lane)
+		{
+			if (lane < Lanes || lane >= Width)
+			{
+				return 0.0;
+			}
+			double total = 0.0;
+			if (lanesByCell != null)
+			{
+				for (int cell = 0; cell < lanesByCell.Length; cell++)
+				{
+					float[] lanes = lanesByCell[cell];
+					if (lanes != null && lane < lanes.Length)
+					{
+						total += lanes[lane];
+					}
+				}
+			}
+			total += DissolvedCargoComponent.TotalOnItemsKg(lane);
+			foreach (KeyValuePair<int, Pending> entry in pending)
+			{
+				float[] lanes = entry.Value.Lanes;
+				if (lane < lanes.Length)
+				{
+					total += lanes[lane];
+				}
+			}
+			return total;
+		}
+
+		// A new, zeroed carrier array, Width lanes. THE ONE PLACE a lane array is made, so that
+		// the width freezes the moment the first one exists.
+		internal static float[] NewLanes()
+		{
+			widthFrozen = true;
+			return new float[Width];
+		}
+
+		// The payload lane a consumed record's property is carried on, or -1. The sim's index for
+		// a name is per world, so the cache is dropped whenever the registrar opens a new one.
+		private static int PayloadLaneOfProperty(int propertyIdx)
+		{
+			if (payloadNames.Count == 0 || propertyIdx < 0)
+			{
+				return -1;
+			}
+			if (payloadIndexGeneration != SimExtRegistrar.Generation)
+			{
+				payloadIndexGeneration = SimExtRegistrar.Generation;
+				for (int i = 0; i < payloadNames.Count; i++)
+				{
+					payloadIndex[i] = SimExtCellProperties.Find(payloadNames[i]);
+				}
+			}
+			for (int i = 0; i < payloadNames.Count; i++)
+			{
+				if (payloadIndex[i] == propertyIdx)
+				{
+					return Lanes + i;
+				}
+			}
+			return -1;
+		}
+
+		// The sim's property index for a payload lane in this world, or -1.
+		private static int PayloadPropertyIndex(int lane)
+		{
+			int i = lane - Lanes;
+			if (i < 0 || i >= payloadNames.Count)
+			{
+				return -1;
+			}
+			if (payloadIndexGeneration != SimExtRegistrar.Generation)
+			{
+				payloadIndexGeneration = SimExtRegistrar.Generation;
+				for (int k = 0; k < payloadNames.Count; k++)
+				{
+					payloadIndex[k] = SimExtCellProperties.Find(payloadNames[k]);
+				}
+			}
+			return payloadIndex[i];
+		}
+
+		// Counts kilograms a consumer handed to a carrier, on the ledger the lane belongs to.
+		private static void CountIn(int lane, float kg)
+		{
+			if (lane < Lanes)
+			{
+				CarriedInKg += kg;
+			}
+			else if (lane - Lanes < payloadNames.Count)
+			{
+				payloadCarriedIn[lane - Lanes] += kg;
+			}
+		}
 
 		/// <summary>
 		/// How long a payload may sit in <see cref="pending"/> waiting for the chunk its liquid
@@ -300,7 +565,7 @@ namespace OniFramework
 
 			internal void Collect(float[] taken)
 			{
-				for (int lane = 0; lane < Lanes; lane++)
+				for (int lane = 0; lane < taken.Length; lane++)
 				{
 					if (!(taken[lane] > 0f))
 					{
@@ -308,13 +573,14 @@ namespace OniFramework
 					}
 					if (lanes == null)
 					{
-						lanes = new float[Lanes];
+						lanes = NewLanes();
 					}
 					lanes[lane] += taken[lane];
 				}
 			}
 
-			/// <summary>Kilograms collected so far, all lanes.</summary>
+			/// <summary>Kilograms collected so far, every GAS lane (payload lanes are read with
+			/// <see cref="Lane"/>).</summary>
 			public float Total()
 			{
 				return lanes == null ? 0f : LaneSum(lanes);
@@ -344,6 +610,29 @@ namespace OniFramework
 				return kg;
 			}
 
+			/// <summary>Kilograms collected so far on <paramref name="lane"/>, gas or payload
+			/// (<see cref="RegisterPayload"/>).</summary>
+			public float Lane(int lane)
+			{
+				return lanes == null || lane < 0 || lane >= lanes.Length ? 0f : lanes[lane];
+			}
+
+			/// <summary>
+			/// <see cref="TakeGas"/> by lane number, so a payload lane can be taken: hands that
+			/// lane's collected mass to the caller and zeroes it, leaving the rest of the claim to
+			/// its fallback.
+			/// </summary>
+			public float TakeLane(int lane)
+			{
+				if (lanes == null || lane < 0 || lane >= lanes.Length)
+				{
+					return 0f;
+				}
+				float kg = lanes[lane];
+				lanes[lane] = 0f;
+				return kg;
+			}
+
 			/// <summary>
 			/// Hands everything collected so far to the caller and empties the claim, so that
 			/// closing the scope releases nothing. Null if nothing was collected.
@@ -365,7 +654,7 @@ namespace OniFramework
 				activeClaim = previous;
 				float[] remaining = lanes;
 				lanes = null;
-				if (remaining != null && LaneSum(remaining) > 0f)
+				if (remaining != null && AnyLaneSum(remaining) > 0f)
 				{
 					// Nobody took it. It is still real, so it goes back to the world.
 					Degas(remaining, fallbackCell, fallbackTemperatureK);
@@ -451,11 +740,9 @@ namespace OniFramework
 					{
 						continue;
 					}
-					float total = 0f;
-					for (int lane = 0; lane < Lanes; lane++)
-					{
-						total += lanes[lane];
-					}
+					// Every lane, payloads included: cargo carried by nothing is the defect whatever
+					// the cargo is.
+					float total = AnyLaneSum(lanes);
 					if (!(total > 0f))
 					{
 						continue;
@@ -523,6 +810,9 @@ namespace OniFramework
 			}
 			DissolvedGas.Install(harmony);
 			DissolvedGas.Consumed += OnConsumed;
+			// Payload records come on the same stream the gas does; DissolvedGas forwards only its
+			// own property, so the rest are read here. Nothing matches until a payload registers.
+			LiquidPayload.Consumed += OnPayloadConsumed;
 			SimExtFrame.Bound += OnFrameBound;
 			DissolvedCargoPatches.Install(harmony);
 			if (AuditIntervalFrames <= 0)
@@ -564,6 +854,14 @@ namespace OniFramework
 			auditFrames = 0;
 			AuditFailures = 0;
 			LastAudit = new AuditResult();
+			Array.Clear(payloadCarriedIn, 0, payloadCarriedIn.Length);
+			Array.Clear(payloadReleased, 0, payloadReleased.Length);
+			Array.Clear(payloadReconcileShort, 0, payloadReconcileShort.Length);
+			for (int i = 0; i < payloadPublishRequestedTick.Length; i++)
+			{
+				payloadPublishRequestedTick[i] = long.MinValue;
+			}
+			payloadIndexGeneration = long.MinValue;
 		}
 
 		// ---- conduit accessors -------------------------------------------------------------
@@ -573,7 +871,7 @@ namespace OniFramework
 		public static float ConduitLane(int cell, int lane)
 		{
 			float[] lanes = LanesAt(cell, false);
-			return lanes == null || lane < 0 || lane >= Lanes ? 0f : lanes[lane];
+			return lanes == null || lane < 0 || lane >= lanes.Length ? 0f : lanes[lane];
 		}
 
 		/// <summary>Kilograms of <paramref name="gas"/> in the liquid conduit at
@@ -583,7 +881,8 @@ namespace OniFramework
 			return ConduitLane(cell, DissolvedGas.LaneOf(gas));
 		}
 
-		/// <summary>Every lane summed, for the liquid conduit at <paramref name="cell"/>.</summary>
+		/// <summary>Every GAS lane summed, for the liquid conduit at <paramref name="cell"/>.
+		/// Registered payloads are not in it; read them with <see cref="ConduitLane"/>.</summary>
 		public static float ConduitTotal(int cell)
 		{
 			float[] lanes = LanesAt(cell, false);
@@ -599,6 +898,13 @@ namespace OniFramework
 			return total;
 		}
 
+		/// <summary>Every lane, payloads included, for the liquid conduit at
+		/// <paramref name="cell"/>: "is this tile carrying anything at all".</summary>
+		internal static float ConduitAny(int cell)
+		{
+			return AnyLaneSum(LanesAt(cell, false));
+		}
+
 		/// <summary>
 		/// Put <paramref name="kg"/> of <paramref name="lane"/> into the liquid conduit at
 		/// <paramref name="cell"/>, or take it out with a negative amount. The caller owns the
@@ -606,7 +912,7 @@ namespace OniFramework
 		/// </summary>
 		public static void ConduitAdd(int cell, int lane, float kg)
 		{
-			if (lane < 0 || lane >= Lanes || !(kg > 0f) && !(kg < 0f) || float.IsNaN(kg))
+			if (lane < 0 || lane >= Width || !(kg > 0f) && !(kg < 0f) || float.IsNaN(kg))
 			{
 				return;
 			}
@@ -641,7 +947,7 @@ namespace OniFramework
 			}
 			float[] dst = null;
 			float moved = 0f;
-			for (int lane = 0; lane < Lanes; lane++)
+			for (int lane = 0; lane < src.Length; lane++)
 			{
 				float take = src[lane] * share;
 				if (!(take > 0f))
@@ -681,7 +987,7 @@ namespace OniFramework
 				return null;
 			}
 			float[] taken = null;
-			for (int lane = 0; lane < Lanes; lane++)
+			for (int lane = 0; lane < lanes.Length; lane++)
 			{
 				if (!(lanes[lane] > 0f))
 				{
@@ -689,7 +995,7 @@ namespace OniFramework
 				}
 				if (taken == null)
 				{
-					taken = new float[Lanes];
+					taken = NewLanes();
 				}
 				taken[lane] = lanes[lane];
 				lanes[lane] = 0f;
@@ -723,7 +1029,7 @@ namespace OniFramework
 				return null;
 			}
 			float[] taken = null;
-			for (int lane = 0; lane < Lanes; lane++)
+			for (int lane = 0; lane < lanes.Length; lane++)
 			{
 				float take = lanes[lane] * share;
 				if (!(take > 0f))
@@ -732,7 +1038,7 @@ namespace OniFramework
 				}
 				if (taken == null)
 				{
-					taken = new float[Lanes];
+					taken = NewLanes();
 				}
 				taken[lane] = take;
 				lanes[lane] -= take;
@@ -777,7 +1083,7 @@ namespace OniFramework
 				{
 					continue;
 				}
-				for (int lane = 0; lane < Lanes; lane++)
+				for (int lane = 0; lane < lanes.Length; lane++)
 				{
 					if (!(lanes[lane] > 0f))
 					{
@@ -785,7 +1091,7 @@ namespace OniFramework
 					}
 					if (pooled == null)
 					{
-						pooled = new float[Lanes];
+						pooled = NewLanes();
 					}
 					pooled[lane] += lanes[lane];
 					total += lanes[lane];
@@ -806,15 +1112,15 @@ namespace OniFramework
 					// Nowhere to put this cell's share and no way to give it back: release it at
 					// the cell rather than lose it. Only reachable on an invalid cell, which a
 					// network should not contain.
-					float[] orphan = new float[Lanes];
-					for (int lane = 0; lane < Lanes; lane++)
+					float[] orphan = NewLanes();
+					for (int lane = 0; lane < pooled.Length; lane++)
 					{
 						orphan[lane] = pooled[lane] * per;
 					}
 					Degas(orphan, cells[i], GridTemperatureAt(cells[i]));
 					continue;
 				}
-				for (int lane = 0; lane < Lanes; lane++)
+				for (int lane = 0; lane < pooled.Length; lane++)
 				{
 					if (pooled[lane] > 0f)
 					{
@@ -861,8 +1167,9 @@ namespace OniFramework
 		/// <summary>
 		/// Give everything at <paramref name="cell"/> back to the world as gas, through
 		/// <see cref="DissolvedGas"/>'s own release path -- bubbles if there is liquid to rise
-		/// through, otherwise straight into the nearest cell that is not solid. Game thread only.
-		/// Returns the kilograms released.
+		/// through, otherwise straight into the nearest cell that is not solid -- and every
+		/// registered payload to its own <see cref="PayloadExit"/>. Game thread only. Returns the
+		/// kilograms released, all lanes.
 		/// </summary>
 		public static float ConduitDegas(int cell, float temperatureK)
 		{
@@ -887,11 +1194,12 @@ namespace OniFramework
 			return ItemLane(item, DissolvedGas.LaneOf(gas));
 		}
 
-		/// <summary>Every lane summed, for <paramref name="item"/>.</summary>
+		/// <summary>Every GAS lane summed, for <paramref name="item"/>. Registered payloads are
+		/// not in it; read them with <see cref="ItemLane"/>.</summary>
 		public static float ItemTotal(GameObject item)
 		{
 			DissolvedCargoComponent cargo = CargoOf(item, false);
-			return cargo == null ? 0f : cargo.Total();
+			return cargo == null ? 0f : cargo.GasTotal();
 		}
 
 		/// <summary>
@@ -901,7 +1209,7 @@ namespace OniFramework
 		/// </summary>
 		public static void ItemAdd(GameObject item, int lane, float kg)
 		{
-			if (lane < 0 || lane >= Lanes || float.IsNaN(kg) || kg == 0f)
+			if (lane < 0 || lane >= Width || float.IsNaN(kg) || kg == 0f)
 			{
 				return;
 			}
@@ -934,7 +1242,7 @@ namespace OniFramework
 			}
 			DissolvedCargoComponent dst = null;
 			float moved = 0f;
-			for (int lane = 0; lane < Lanes; lane++)
+			for (int lane = 0; lane < Width; lane++)
 			{
 				float take = src.Lane(lane) * share;
 				if (!(take > 0f))
@@ -976,7 +1284,7 @@ namespace OniFramework
 			}
 			DissolvedCargoComponent dst = CargoOf(to, true);
 			float moved = 0f;
-			for (int lane = 0; lane < Lanes; lane++)
+			for (int lane = 0; lane < taken.Length; lane++)
 			{
 				if (!(taken[lane] > 0f))
 				{
@@ -1020,7 +1328,7 @@ namespace OniFramework
 				share = 1f;
 			}
 			float moved = 0f;
-			for (int lane = 0; lane < Lanes; lane++)
+			for (int lane = 0; lane < Width; lane++)
 			{
 				float take = src.Lane(lane) * share;
 				if (!(take > 0f))
@@ -1258,7 +1566,7 @@ namespace OniFramework
 			// record reconciles it, the mass-consumed callback withdraws whatever no record
 			// answered for, and a save withdraws every open credit before anything is written.
 			ticket.Credited = CreditAtSend(fromCell, element, kg, ticket);
-			ticket.Settled = ticket.Credited != null ? new bool[Lanes] : null;
+			ticket.Settled = ticket.Credited != null ? new bool[ticket.Credited.Length] : null;
 			tickets[handle.index] = ticket;
 			if (ticketLogBudget > 0)
 			{
@@ -1297,12 +1605,12 @@ namespace OniFramework
 				// `Game.Update` reads the callbacks), so a lane still unsettled here is a lane the
 				// sim took NO gas from -- the cell held none, held a different liquid, or the
 				// consume found nothing. Its credit was never real and comes back off the carrier.
-				for (int lane = 0; lane < Lanes; lane++)
+				for (int lane = 0; lane < ticket.Credited.Length; lane++)
 				{
 					if (!ticket.Settled[lane] && ticket.Credited[lane] > 0f)
 					{
 						float taken = Withdraw(ticket, lane, ticket.Credited[lane]);
-						if (ticket.Probe)
+						if (ticket.Probe && lane < Lanes)
 						{
 							ProbeWithdrawnKg += taken;
 						}
@@ -1331,7 +1639,7 @@ namespace OniFramework
 			}
 			float share = Mathf.Min(kg / mass, 1f);
 			float[] credit = null;
-			for (int lane = 0; lane < Lanes; lane++)
+			for (int lane = 0; lane < Width; lane++)
 			{
 				float have = SourceLane(fromCell, lane);
 				if (!(have > 0f))
@@ -1340,7 +1648,7 @@ namespace OniFramework
 				}
 				if (credit == null)
 				{
-					credit = new float[Lanes];
+					credit = new float[Width];
 				}
 				credit[lane] = have * share;
 			}
@@ -1348,11 +1656,11 @@ namespace OniFramework
 			{
 				return null;
 			}
-			for (int lane = 0; lane < Lanes; lane++)
+			for (int lane = 0; lane < credit.Length; lane++)
 			{
 				if (credit[lane] > 0f)
 				{
-					CarriedInKg += credit[lane];
+					CountIn(lane, credit[lane]);
 					Deposit(ticket, lane, credit[lane]);
 				}
 			}
@@ -1371,6 +1679,32 @@ namespace OniFramework
 		{
 			SimExtFrame.PublishedProperty published;
 			float value;
+			if (lane >= Lanes)
+			{
+				// A payload: the same published-copy-first read, of its own property, component 0.
+				int i = lane - Lanes;
+				string name = PayloadName(lane);
+				if (name == null)
+				{
+					return 0f;
+				}
+				if (SimExtFrame.TryGetProperty(name, out published) && published.IsCurrent
+					&& published.TryReadFloat(SimExtFrame.PaddedCell(cell), out value, 0))
+				{
+					return value;
+				}
+				int idx = PayloadPropertyIndex(lane);
+				if (idx < 0)
+				{
+					return 0f;
+				}
+				if (SimExtFrame.TickId != payloadPublishRequestedTick[i])
+				{
+					payloadPublishRequestedTick[i] = SimExtFrame.TickId;
+					SimExtCellProperties.Publish(idx, true);
+				}
+				return SimExtCellProperties.TryReadFloat(idx, cell, out value) ? value : 0f;
+			}
 			if (SimExtFrame.TryGetProperty(DissolvedGas.PropertyName, out published)
 				&& published.IsCurrent
 				&& published.TryReadFloat(SimExtFrame.PaddedCell(cell), out value, lane))
@@ -1432,6 +1766,19 @@ namespace OniFramework
 					ConduitAdd(ticket.ConduitCell, lane, -take);
 				}
 			}
+			if (lane >= Lanes)
+			{
+				int i = lane - Lanes;
+				if (i < payloadNames.Count)
+				{
+					payloadCarriedIn[i] -= take;
+					if (kg - take > 0f)
+					{
+						payloadReconcileShort[i] += kg - take;
+					}
+				}
+				return take;
+			}
 			CarriedInKg -= take;
 			CreditWithdrawnKg += take;
 			if (kg - take > 0f)
@@ -1473,7 +1820,7 @@ namespace OniFramework
 				"DissolvedCargo.ProbeUnclaimedCredit");
 			var ticket = new Ticket { ConduitCell = toCell, Item = null, Probe = true };
 			ticket.Credited = CreditAtSend(fromCell, e.id, kg, ticket);
-			ticket.Settled = ticket.Credited != null ? new bool[Lanes] : null;
+			ticket.Settled = ticket.Credited != null ? new bool[ticket.Credited.Length] : null;
 			tickets[handle.index] = ticket;
 			SimMessages.ConsumeMass(fromCell, SimHashes.Unobtanium, kg, 1, handle.index);
 			return ticket.Credited != null ? LaneSum(ticket.Credited) : 0f;
@@ -1495,7 +1842,7 @@ namespace OniFramework
 				{
 					continue;
 				}
-				for (int lane = 0; lane < Lanes; lane++)
+				for (int lane = 0; lane < t.Credited.Length; lane++)
 				{
 					if (!t.Settled[lane] && t.Credited[lane] > 0f)
 					{
@@ -1533,7 +1880,7 @@ namespace OniFramework
 			// NOT REMOVED HERE. One consume produces ONE RECORD PER LANE, so a ticket has to
 			// survive its own first record; the mass-consumed callback, which fires later in this
 			// same frame and exactly once, is what drops it.
-			if (ticket.Credited != null && !ticket.Settled[lane])
+			if (ticket.Credited != null && lane < ticket.Credited.Length && !ticket.Settled[lane])
 			{
 				// RECONCILE. The carrier already holds `Credited[lane]` from the send; the sim
 				// says `kg` actually left the cell. Only the difference moves.
@@ -1552,19 +1899,22 @@ namespace OniFramework
 			}
 			if (ticket.Item != null)
 			{
-				CarriedInKg += kg;
+				CountIn(lane, kg);
 				ItemAdd(ticket.Item, lane, kg);
 				return true;
 			}
 			if (ticket.ConduitCell >= 0 && Grid.IsValidCell(ticket.ConduitCell))
 			{
-				CarriedInKg += kg;
+				CountIn(lane, kg);
 				ConduitAdd(ticket.ConduitCell, lane, kg);
 				return true;
 			}
 			// The carrier the ticket named is gone. The matter still has to go somewhere.
-			UnclaimedTicketKg += kg;
-			float[] one = new float[Lanes];
+			if (lane < Lanes)
+			{
+				UnclaimedTicketKg += kg;
+			}
+			float[] one = NewLanes();
 			one[lane] = kg;
 			Degas(one, ticket.ConduitCell, temperatureK);
 			return true;
@@ -1651,7 +2001,7 @@ namespace OniFramework
 			{
 				// A single reference store, so a worker thread owning this cell's network cannot
 				// race another worker: networks are disjoint, and no two own one cell.
-				lanes = new float[Lanes];
+				lanes = NewLanes();
 				table[cell] = lanes;
 			}
 			return lanes;
@@ -1749,7 +2099,7 @@ namespace OniFramework
 			return Degas(lanes, cell, temperatureK);
 		}
 
-		/// <summary>Kilograms across every lane of a lane array. Null reads as zero.</summary>
+		/// <summary>Kilograms across every GAS lane of a lane array. Null reads as zero.</summary>
 		internal static float LaneSum(float[] lanes)
 		{
 			if (lanes == null)
@@ -1764,6 +2114,24 @@ namespace OniFramework
 			return total;
 		}
 
+		/// <summary>Kilograms across EVERY lane of a lane array, payloads included. Null reads as
+		/// zero.</summary>
+		internal static float AnyLaneSum(float[] lanes)
+		{
+			if (lanes == null)
+			{
+				return 0f;
+			}
+			float total = 0f;
+			for (int lane = 0; lane < lanes.Length; lane++)
+			{
+				total += lanes[lane];
+			}
+			return total;
+		}
+
+		// Gas lanes go back to the world as gas; payload lanes go to their owner's exit. Returns
+		// every lane released; DegassedKg counts the gas alone.
 		private static float Degas(float[] lanes, int cell, float temperatureK)
 		{
 			if (lanes == null)
@@ -1771,7 +2139,8 @@ namespace OniFramework
 				return 0f;
 			}
 			float released = 0f;
-			for (int lane = 0; lane < Lanes; lane++)
+			float degassed = 0f;
+			for (int lane = 0; lane < lanes.Length; lane++)
 			{
 				float kg = lanes[lane];
 				if (!(kg > 0f))
@@ -1779,10 +2148,33 @@ namespace OniFramework
 					continue;
 				}
 				lanes[lane] = 0f;
-				DissolvedGas.ReleaseToWorld(cell, lane, kg, temperatureK);
 				released += kg;
+				if (lane < Lanes)
+				{
+					DissolvedGas.ReleaseToWorld(cell, lane, kg, temperatureK);
+					degassed += kg;
+					continue;
+				}
+				int i = lane - Lanes;
+				if (i >= payloadExits.Count)
+				{
+					continue;
+				}
+				payloadReleased[i] += kg;
+				try
+				{
+					payloadExits[i](cell, kg, temperatureK);
+				}
+				catch (Exception e)
+				{
+					// Counted as released already: the owner had it and threw. Said loudly, because
+					// this is the one place that payload is ever seen again.
+					FrameworkLog.Error("DissolvedCargo: the exit for payload \"" + payloadNames[i]
+						+ "\" threw with " + (kg * 1000f).ToString("F3") + " g at cell " + cell
+						+ ": " + e);
+				}
 			}
-			DegassedKg += released;
+			DegassedKg += degassed;
 			return released;
 		}
 
@@ -1793,7 +2185,27 @@ namespace OniFramework
 		private static void OnConsumed(LiquidPayloadConsumerKind kind, int id, SimHashes gas,
 			float kg, float temperatureK)
 		{
-			int lane = DissolvedGas.LaneOf(gas);
+			OnConsumedLane(kind, id, DissolvedGas.LaneOf(gas), kg, temperatureK);
+		}
+
+		// The same for a registered payload's records, which DissolvedGas does not forward.
+		private static void OnPayloadConsumed(LiquidPayloadConsumed r)
+		{
+			if (payloadNames.Count == 0 || r.Component != 0 || !(r.Amount > 0f))
+			{
+				return;
+			}
+			int lane = PayloadLaneOfProperty(r.PropertyIdx);
+			if (lane < 0)
+			{
+				return;
+			}
+			OnConsumedLane(r.Kind, r.Id, lane, r.Amount, r.TemperatureK);
+		}
+
+		private static void OnConsumedLane(LiquidPayloadConsumerKind kind, int id, int lane,
+			float kg, float temperatureK)
+		{
 			if (lane < 0 || !(kg > 0f))
 			{
 				return;
@@ -1813,14 +2225,14 @@ namespace OniFramework
 				// has a carrier to hand it to; the matter goes back to the world if the sim told
 				// us where, and is counted either way.
 				OrphanedConsumers++;
-				float[] one = new float[Lanes];
+				float[] one = NewLanes();
 				one[lane] = kg;
 				Degas(one, consumer != null ? Grid.PosToCell(consumer.transform.GetPosition()) : -1,
 					temperatureK);
 				return;
 			}
 
-			CarriedInKg += kg;
+			CountIn(lane, kg);
 			int key = consumer.gameObject.GetInstanceID();
 			Pending p;
 			if (!pending.TryGetValue(key, out p))
@@ -1830,7 +2242,7 @@ namespace OniFramework
 					Building = consumer.gameObject,
 					Storage = consumer.storage,
 					Element = consumer.elementToConsume,
-					Lanes = new float[Lanes],
+					Lanes = NewLanes(),
 				};
 			}
 			p.Lanes[lane] += kg;
@@ -1898,7 +2310,7 @@ namespace OniFramework
 								continue;
 							}
 							float share = carriers[c].Mass / assignable;
-							for (int lane = 0; lane < Lanes; lane++)
+							for (int lane = 0; lane < p.Lanes.Length; lane++)
 							{
 								if (p.Lanes[lane] > 0f)
 								{

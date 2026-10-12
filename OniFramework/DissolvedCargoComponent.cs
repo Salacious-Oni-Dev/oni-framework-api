@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Runtime.Serialization;
 using KSerialization;
 using UnityEngine;
 
@@ -37,7 +38,28 @@ namespace OniFramework
 		// One float per lane, or null while the carrier holds nothing -- which is almost every
 		// carrier in almost every world, so the null matters: it is what keeps this component
 		// free to attach to every element chunk in the game.
+		//
+		// GAS LANES ONLY, and exactly the shape older saves have: DissolvedCargo.Lanes floats. A
+		// registered payload (DissolvedCargo.RegisterPayload) is NOT appended here, because a
+		// payload's lane number is the order mods happened to register in since the game started,
+		// and a save has to outlive that. Payloads are saved beside it BY NAME
+		// (payloadNames/payloadKg), so a save written with no payload registered is byte-for-byte
+		// the old format, and an old save loads with those two fields simply absent.
 		[Serialize] private float[] lanes;
+
+		// The runtime store for payload lanes, DissolvedCargo.Lanes onwards (index 0 here is lane
+		// DissolvedCargo.Lanes). Null while this carrier holds no payload. Not serialized itself.
+		private float[] payload;
+
+		// What payload is saved as: one name and one amount per payload this carrier holds. Null
+		// unless it holds one. Written by OnSerializing, read back by OnDeserialized.
+		[Serialize] private string[] payloadNames;
+		[Serialize] private float[] payloadKg;
+
+		// Kilograms of payload a load found under a name nobody registered in this game -- its
+		// mod is not loaded. There is nothing to hand it to and nothing that knows what it is, so
+		// it is counted and logged, never quietly dropped.
+		internal static double UnknownPayloadKg { get; private set; }
 
 		// Whether this component was born on a conduit, read once at OnSpawn. See OnCleanUp for
 		// why it is cached rather than asked for. Not serialized: OnSpawn re-establishes it.
@@ -68,7 +90,7 @@ namespace OniFramework
 		{
 			foreach (DissolvedCargoComponent cargo in loaded)
 			{
-				if (cargo == null || cargo.lanes == null || cargo.IsConduit)
+				if (cargo == null || !cargo.HoldsAnything || cargo.IsConduit)
 				{
 					continue;
 				}
@@ -97,8 +119,9 @@ namespace OniFramework
 			}
 		}
 
-		/// <summary>Kilograms on every item in the world that carries any. Conduits are not in
-		/// here: they are in <see cref="DissolvedCargo"/>'s own per-cell store.</summary>
+		/// <summary>Kilograms of dissolved GAS on every item in the world that carries any.
+		/// Conduits are not in here: they are in <see cref="DissolvedCargo"/>'s own per-cell store.
+		/// </summary>
 		internal static double TotalOnItemsKg()
 		{
 			double total = 0.0;
@@ -116,6 +139,27 @@ namespace OniFramework
 			return total;
 		}
 
+		/// <summary>Kilograms on one lane -- a registered payload's -- on every item in the
+		/// world. Conduits are not in here.</summary>
+		internal static double TotalOnItemsKg(int lane)
+		{
+			double total = 0.0;
+			foreach (DissolvedCargoComponent cargo in loaded)
+			{
+				if (cargo == null || cargo.IsConduit)
+				{
+					continue;
+				}
+				total += cargo.Lane(lane);
+			}
+			return total;
+		}
+
+		private bool HoldsAnything
+		{
+			get { return lanes != null || payload != null; }
+		}
+
 		/// <summary>True when this component is mirroring a conduit tile rather than owning an
 		/// item's payload. Read off the real <c>Conduit</c> component rather than stored, so it
 		/// cannot go stale.</summary>
@@ -124,14 +168,38 @@ namespace OniFramework
 			get { return GetComponent<Conduit>() != null; }
 		}
 
-		/// <summary>Kilograms on <paramref name="lane"/>.</summary>
+		/// <summary>Kilograms on <paramref name="lane"/>, gas or registered payload.</summary>
 		internal float Lane(int lane)
 		{
-			return lanes == null || lane < 0 || lane >= DissolvedCargo.Lanes ? 0f : lanes[lane];
+			if (lane < 0)
+			{
+				return 0f;
+			}
+			if (lane < DissolvedCargo.Lanes)
+			{
+				return lanes == null ? 0f : lanes[lane];
+			}
+			int i = lane - DissolvedCargo.Lanes;
+			return payload == null || i >= payload.Length ? 0f : payload[i];
 		}
 
-		/// <summary>Every lane summed.</summary>
+		/// <summary>Every lane summed, payloads included: "does this carrier hold anything".
+		/// </summary>
 		internal float Total()
+		{
+			float total = GasTotal();
+			if (payload != null)
+			{
+				for (int i = 0; i < payload.Length; i++)
+				{
+					total += payload[i];
+				}
+			}
+			return total;
+		}
+
+		/// <summary>Every GAS lane summed.</summary>
+		internal float GasTotal()
 		{
 			if (lanes == null)
 			{
@@ -149,8 +217,22 @@ namespace OniFramework
 		/// </summary>
 		internal void Add(int lane, float kg)
 		{
-			if (lane < 0 || lane >= DissolvedCargo.Lanes || float.IsNaN(kg))
+			if (lane < 0 || lane >= DissolvedCargo.Width || float.IsNaN(kg))
 			{
+				return;
+			}
+			if (lane >= DissolvedCargo.Lanes)
+			{
+				int i = lane - DissolvedCargo.Lanes;
+				if (payload == null)
+				{
+					if (!(kg > 0f))
+					{
+						return;
+					}
+					payload = new float[DissolvedCargo.Width - DissolvedCargo.Lanes];
+				}
+				payload[i] = Mathf.Max(0f, payload[i] + kg);
 				return;
 			}
 			if (lanes == null)
@@ -164,26 +246,35 @@ namespace OniFramework
 			lanes[lane] = Mathf.Max(0f, lanes[lane] + kg);
 		}
 
-		/// <summary>Everything, taken off this carrier, or null if it held nothing.</summary>
+		/// <summary>Everything, taken off this carrier, or null if it held nothing. The array is
+		/// <see cref="DissolvedCargo.Width"/> lanes.</summary>
 		internal float[] TakeAll()
 		{
-			if (lanes == null)
+			if (!HoldsAnything)
 			{
 				return null;
 			}
 			float[] taken = null;
-			for (int lane = 0; lane < DissolvedCargo.Lanes; lane++)
+			for (int lane = 0; lane < DissolvedCargo.Width; lane++)
 			{
-				if (!(lanes[lane] > 0f))
+				float kg = Lane(lane);
+				if (!(kg > 0f))
 				{
 					continue;
 				}
 				if (taken == null)
 				{
-					taken = new float[DissolvedCargo.Lanes];
+					taken = DissolvedCargo.NewLanes();
 				}
-				taken[lane] = lanes[lane];
-				lanes[lane] = 0f;
+				taken[lane] = kg;
+				if (lane < DissolvedCargo.Lanes)
+				{
+					lanes[lane] = 0f;
+				}
+				else
+				{
+					payload[lane - DissolvedCargo.Lanes] = 0f;
+				}
 			}
 			return taken;
 		}
@@ -196,6 +287,7 @@ namespace OniFramework
 			if (source == null)
 			{
 				lanes = null;
+				payload = null;
 				return;
 			}
 			if (lanes == null)
@@ -205,6 +297,94 @@ namespace OniFramework
 			for (int lane = 0; lane < DissolvedCargo.Lanes; lane++)
 			{
 				lanes[lane] = source[lane];
+			}
+			int extra = source.Length - DissolvedCargo.Lanes;
+			bool any = false;
+			for (int i = 0; i < extra; i++)
+			{
+				any |= source[DissolvedCargo.Lanes + i] > 0f;
+			}
+			if (!any)
+			{
+				payload = null;
+				return;
+			}
+			if (payload == null || payload.Length != extra)
+			{
+				payload = new float[extra];
+			}
+			for (int i = 0; i < extra; i++)
+			{
+				payload[i] = source[DissolvedCargo.Lanes + i];
+			}
+		}
+
+		// Payload goes to disk by NAME. Nothing is written for a carrier holding none, so a save
+		// with no payload registered is the 0.93 format exactly.
+		[OnSerializing]
+		private void OnSerializing()
+		{
+			payloadNames = null;
+			payloadKg = null;
+			if (payload == null)
+			{
+				return;
+			}
+			int n = 0;
+			for (int i = 0; i < payload.Length; i++)
+			{
+				if (payload[i] > 0f)
+				{
+					n++;
+				}
+			}
+			if (n == 0)
+			{
+				return;
+			}
+			payloadNames = new string[n];
+			payloadKg = new float[n];
+			int k = 0;
+			for (int i = 0; i < payload.Length; i++)
+			{
+				if (payload[i] > 0f)
+				{
+					payloadNames[k] = DissolvedCargo.PayloadName(DissolvedCargo.Lanes + i);
+					payloadKg[k] = payload[i];
+					k++;
+				}
+			}
+		}
+
+		// Back from disk: each saved name onto the lane it has in THIS game. An old save has no
+		// such fields and this does nothing.
+		[OnDeserialized]
+		private void OnDeserialized()
+		{
+			string[] names = payloadNames;
+			float[] kgs = payloadKg;
+			payloadNames = null;
+			payloadKg = null;
+			if (names == null || kgs == null)
+			{
+				return;
+			}
+			for (int k = 0; k < names.Length && k < kgs.Length; k++)
+			{
+				if (!(kgs[k] > 0f))
+				{
+					continue;
+				}
+				int lane = DissolvedCargo.PayloadLane(names[k]);
+				if (lane < 0)
+				{
+					UnknownPayloadKg += kgs[k];
+					FrameworkLog.Warn("DissolvedCargo: " + name + " was saved carrying "
+						+ (kgs[k] * 1000f).ToString("F3") + " g of payload \"" + names[k]
+						+ "\", which no loaded mod registers. It cannot be carried or released.");
+					continue;
+				}
+				Add(lane, kgs[k]);
 			}
 		}
 
@@ -218,7 +398,7 @@ namespace OniFramework
 			// that answers "item" at cleanup degasses out of the wrong store. Read once, while
 			// the object is whole. Not serialized: a reloaded prefab re-runs OnSpawn.
 			spawnedAsConduit = IsConduit;
-			if (lanes == null)
+			if (!HoldsAnything)
 			{
 				return;
 			}
@@ -231,11 +411,12 @@ namespace OniFramework
 				return;
 			}
 			int cell = Grid.PosToCell(transform.GetPosition());
-			for (int lane = 0; lane < DissolvedCargo.Lanes; lane++)
+			for (int lane = 0; lane < DissolvedCargo.Width; lane++)
 			{
-				if (lanes[lane] > 0f)
+				float kg = Lane(lane);
+				if (kg > 0f)
 				{
-					DissolvedCargo.ConduitAdd(cell, lane, lanes[lane]);
+					DissolvedCargo.ConduitAdd(cell, lane, kg);
 				}
 			}
 		}
@@ -269,8 +450,8 @@ namespace OniFramework
 			// already been torn off, which is the case it was introduced for.
 			bool conduitNow = GetComponent<Conduit>() != null;
 			int cell = Grid.PosToCell(transform.GetPosition());
-			float held = DissolvedCargo.ConduitTotal(cell);
-			bool mirrorHas = lanes != null && Total() > 0f;
+			float held = DissolvedCargo.ConduitAny(cell);
+			bool mirrorHas = HoldsAnything && Total() > 0f;
 
 			// LOGGED BEFORE ANYTHING IS DECIDED, because the silence is the evidence. The 10:34
 			// run degassed nothing and printed NO line at all, which left two readings alive
@@ -287,7 +468,7 @@ namespace OniFramework
 					+ " cell=" + cell + " (" + Grid.CellToXY(cell).x + ","
 					+ Grid.CellToXY(cell).y + ") pos=" + at.x.ToString("F2") + ","
 					+ at.y.ToString("F2") + " storeHere=" + (held * 1000f).ToString("F3")
-					+ " g mirror=" + (lanes == null ? "null"
+					+ " g mirror=" + (!HoldsAnything ? "null"
 						: (Total() * 1000f).ToString("F3") + " g"));
 			}
 
@@ -310,6 +491,7 @@ namespace OniFramework
 							+ (gave * 1000f).ToString("F3") + " g");
 					}
 					lanes = null;
+					payload = null;
 				}
 				else if (mirrorHas)
 				{

@@ -18,9 +18,9 @@ namespace OniFramework
 	/// derivation from <c>EnergyConsumptionWhenActive</c>. This replaces 135 unrelated
 	/// constants with one rule: power a building draws becomes heat, and no heat is deleted.
 	///
-	/// SHAPE BORROWED FROM STATIONEERS. Its <c>Device</c> base carries
-	/// <c>protected virtual float EnergyToHeatRatio => 0.2f</c> and, on the atmospheric tick,
-	/// does <c>atmosphere.GasMixture.AddEnergy(new MoleEnergy(usedPower * EnergyToHeatRatio))</c>
+	/// SHAPE BORROWED FROM STATIONEERS. Its <c>Device</c> base has an overridable energy-to-heat
+	/// ratio of 0.2, and on the atmospheric tick it adds the power the device used, times that
+	/// ratio, to the surrounding gas as heat
 	/// -- a virtual per-device coefficient on <i>live</i> draw, on by default, overridden to
 	/// <c>0f</c> to opt out (<c>Battery</c>, <c>AreaPowerControl</c>) or to a different value
 	/// (<c>Transformer</c>, <c>0.05f</c>). We take that shape verbatim and change two things:
