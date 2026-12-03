@@ -16,6 +16,10 @@ namespace OniFramework
 	/// The drop passes Klei's own hand-off gates (the game must see the cell, the floor must take
 	/// liquid, the sim must not be headless); a refused drop stays gas and is counted.
 	///
+	/// <b>THIN FILM.</b> A liquid film under the thin-liquid limit in a promoted cell
+	/// becomes its vapour in that cell's mixture, up to saturation and the heat the cell holds
+	/// above the evaporation temperature. The census carries its books.
+	///
 	/// <b>WHAT IS HERE.</b> The sim's books for it (<see cref="TryReadCensus"/>). The humidity
 	/// reading is <see cref="GasMixtureFacade.TryGetRelativeHumidity"/>, and the two tunables
 	/// (<c>MixtureCondensation</c>, <c>MixtureDropMinKg</c>) go through the tunables table like
@@ -41,9 +45,49 @@ namespace OniFramework
 			public double RefusedKg;
 			/// <summary>Falling records pushed.</summary>
 			public double Drops;
+			/// <summary>
+			/// Thin liquid film turned into its vapour in its own mixture cell instead of being
+			/// deleted by the thin-liquid clear, kg (0 on an older sim).
+			/// </summary>
+			public double EvaporatedKg;
+			/// <summary>That film's m c T as liquid, at the cell temperature it left, kJ.</summary>
+			public double EvaporatedLiquidKJ;
+			/// <summary>The vapour's m c T as gas, at the same temperature, kJ.</summary>
+			public double EvaporatedGasKJ;
+			/// <summary>Latent heat the cells paid out of their shared temperature for it, kJ.</summary>
+			public double EvaporationLatentKJ;
+			/// <summary>
+			/// Thin film the clear deleted because the cell held no mixture gas, kg (every
+			/// vanilla cell's film is here). This and the eight fields after it name the gate that
+			/// stopped the evaporation, in the order the sim meets them; with
+			/// <see cref="EvaporatedKg"/> they sum to the film the thin-liquid clear took. 0 on an
+			/// older sim.
+			/// </summary>
+			public double FilmNoSlotsKg;
+			/// <summary>Film deleted because the pass ran without a room graph, kg.</summary>
+			public double FilmNoRoomsKg;
+			/// <summary>Film deleted in a cell with mixture gas that is not mixture-owned, kg.</summary>
+			public double FilmNotOwnedKg;
+			/// <summary>Film deleted because its liquid has no vapour, closed family or registered curve, kg.</summary>
+			public double FilmNoFamilyKg;
+			/// <summary>Film deleted because the cell's eight slots hold other species, kg.</summary>
+			public double FilmSlotsFullKg;
+			/// <summary>Film deleted because the cell was not above its vapour's saturation temperature, kg.</summary>
+			public double FilmAtOrBelowSatKg;
+			/// <summary>Film deleted because the cell was at its saturation pressure, kg.</summary>
+			public double FilmSaturatedKg;
+			/// <summary>Film deleted because the cell's heat above saturation afforded none of it, kg.</summary>
+			public double FilmNoHeatKg;
+			/// <summary>Film left over, and deleted, after a partial evaporation, kg.</summary>
+			public double FilmRemainderKg;
 		}
 
-		private const int CensusFields = 6;
+		// The first six fields are the base census, then four evaporation fields and nine film gates. The sim copies as
+		// many as the buffer holds and returns how many it has, so an older sim fills what it has and
+		// leaves the rest 0.
+		private const int CensusFieldsBase = 6;
+		private const int CensusFieldsEvaporation = 10;
+		private const int CensusFields = 19;
 		private static bool censusUnavailable;
 
 		/// <summary>
@@ -76,7 +120,7 @@ namespace OniFramework
 				censusUnavailable = true;
 				return false;
 			}
-			if (n < CensusFields)
+			if (n < CensusFieldsBase)
 			{
 				return false;
 			}
@@ -86,10 +130,29 @@ namespace OniFramework
 			census.LatentKJ = v[3];
 			census.RefusedKg = v[4];
 			census.Drops = v[5];
+			if (n >= CensusFieldsEvaporation)
+			{
+				census.EvaporatedKg = v[6];
+				census.EvaporatedLiquidKJ = v[7];
+				census.EvaporatedGasKJ = v[8];
+				census.EvaporationLatentKJ = v[9];
+			}
+			if (n >= CensusFields)
+			{
+				census.FilmNoSlotsKg = v[10];
+				census.FilmNoRoomsKg = v[11];
+				census.FilmNotOwnedKg = v[12];
+				census.FilmNoFamilyKg = v[13];
+				census.FilmSlotsFullKg = v[14];
+				census.FilmAtOrBelowSatKg = v[15];
+				census.FilmSaturatedKg = v[16];
+				census.FilmNoHeatKg = v[17];
+				census.FilmRemainderKg = v[18];
+			}
 			return true;
 		}
 
-		/// <summary>True when the loaded SimDLL publishes the census (0.52 or later).</summary>
+		/// <summary>True when the loaded SimDLL publishes the census.</summary>
 		public static bool Available
 		{
 			get

@@ -476,5 +476,16 @@ namespace OniFramework
 		// oni_sim::ext::kPromoteRoomAbsorb, abi/sim_abi_ext.h. kPromoteRoom with
 		// the room's vanilla gas moved into the mixture in the same step. 4 bytes: { int32 cellIdx }.
 		public const int PromoteRoomAbsorb = 0x4F4E495B; // "ONI["
+
+		// oni_sim::ext::kSetChemReaction, abi/sim_abi_ext.h. One row of the reaction
+		// table, immediate, returning an int32 ChemResult. 80 bytes: { int32 reactionId, clear,
+		// reactantCount, productCount; { int32 idHash; float kgPerExtent } terms[8] }. See Chemistry.
+		public const int SetChemReaction = 0x4F4E495E; // "ONI^" (alpha3 had "ONI\", master's kSetDeterministicCadence)
+
+		// oni_sim::ext::kSetSoluteLane, abi/sim_abi_ext.h. Binds one lane of
+		// chem.solute_mass to a species, immediate, returning an int32 ChemResult. 24 bytes:
+		// { int32 lane, speciesHash, clear; float solubility293KgPerKg, solubilitySlopePerK,
+		// aqueousFormationEnthalpyJPerKg }. See Chemistry.RegisterSoluteLane.
+		public const int SetSoluteLane = 0x4F4E495F; // "ONI_" (chem/m2 had "ONI]", master's kSetVanillaLock)
 	}
 }

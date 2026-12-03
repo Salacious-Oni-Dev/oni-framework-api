@@ -121,8 +121,14 @@ namespace OniFramework
 					+ "would have to invent one, so this throws rather than guessing.");
 			}
 
-			harmony.Patch(outputPipeIsEmpty, null, new HarmonyMethod(
-				AccessTools.Method(typeof(ConduitBackpressure), "OutputPipeIsEmptyPostfix")));
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(RequireOutputs), "OutputPipeIsEmpty", Type.EmptyTypes,
+				PatchKind.Postfix, typeof(ConduitBackpressure), "OutputPipeIsEmptyPostfix"))
+			{
+				throw new InvalidOperationException(
+					"ConduitBackpressure.Install could not patch RequireOutputs.OutputPipeIsEmpty() "
+					+ "(see the patch table MISSING line), so this throws as harmony.Patch did.");
+			}
 			installed = true;
 		}
 

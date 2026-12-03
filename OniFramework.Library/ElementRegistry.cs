@@ -44,6 +44,29 @@ namespace OniFramework
 		private static readonly List<ElementEntry> Pending = new List<ElementEntry>();
 		private static readonly HashSet<string> RegisteredIds = new HashSet<string>();
 
+		// Which assembly registered each id: the first stack frame outside this framework, so the
+		// RegisterGas/Liquid/Solid wrappers report their caller. Catalog.SourceOf maps it to the
+		// mod's title. A handful of calls per load, so the stack walk costs nothing that matters.
+		private static readonly Dictionary<string, System.Reflection.Assembly> Registrants =
+			new Dictionary<string, System.Reflection.Assembly>();
+
+		internal static Dictionary<string, System.Reflection.Assembly> RegistrantsById() =>
+			new Dictionary<string, System.Reflection.Assembly>(Registrants);
+
+		private static System.Reflection.Assembly ExternalCaller()
+		{
+			var self = typeof(ElementRegistry).Assembly;
+			foreach (var frame in new System.Diagnostics.StackTrace().GetFrames() ?? new System.Diagnostics.StackFrame[0])
+			{
+				var asm = frame.GetMethod()?.DeclaringType?.Assembly;
+				if (asm != null && asm != self)
+				{
+					return asm;
+				}
+			}
+			return self;
+		}
+
 		/// <summary>
 		/// Set once the game has collected its element table. Registrations after this point
 		/// cannot take effect, so they are refused with a warning that names the element.
@@ -106,6 +129,7 @@ namespace OniFramework
 			}
 
 			Pending.Add(entry);
+			Registrants[entry.elementId] = ExternalCaller();
 			return true;
 		}
 
@@ -211,9 +235,12 @@ namespace OniFramework
 		/// values (<c>StreamingAssets/elements/solid.yaml</c>): the 1/1/1 surface-area multipliers,
 		/// <c>defaultMass: 600</c>, <c>maxMass: 4000</c>.
 		///
-		/// WHY DEBRIS ONLY. A solid tile is drawn from the world's terrain atlas
-		/// (<c>renderedByWorld</c>), and a registered element has no entry in it; nothing here can
-		/// make one. A solid that never becomes a tile never needs one, so the caller must pick
+		/// WHY DEBRIS ONLY. A solid tile (<c>renderedByWorld</c>) is drawn with the material
+		/// <c>GroundRenderer.OnShadersReloaded</c> builds for every solid from its
+		/// <c>substance.material</c>, and a registered element starts with none -- so a tile needs
+		/// only a donor material in place before that build (ordering UNVERIFIED, chem GT open 3),
+		/// not an atlas entry. Until that is settled the safe shape is a solid that never becomes a
+		/// tile, so the caller must pick
 		/// transitions that keep it that way -- no liquid that freezes into it, and a melt target
 		/// that is not itself. Chunks borrow a vanilla solid's art (<see cref="SetArtDonor"/>; Sand
 		/// if none is named).
@@ -337,6 +364,56 @@ namespace OniFramework
 		}
 
 		/// <summary>
+		/// Writes the element index table to the log once per load, so every Player.log (and every
+		/// run archive) can turn a raw element index back into a name offline.
+		///
+		/// An index is not a fixed property of an element: `ElementLoader.FinaliseElementsTable`
+		/// sorts the table and numbers it (`elements[i].idx = i`), so the numbers depend on the
+		/// active mod set, and a table kept in a repo goes stale with the next mod that adds an
+		/// element. Found: Mars run 33 read a door cell as element index 336 through
+		/// `Grid.ElementIdx`, and nothing on disk could say which element that was.
+		///
+		/// A postfix on `ElementLoader.Load`, which runs after `FinaliseElementsTable` has assigned
+		/// every idx. One line, `ELEMIDX n=&lt;count&gt; 0:Vacuum 1:...`, about 6 KB. Names come from
+		/// `tag.Name` (the YAML elementId): `id.ToString()` prints a registered element's hash as a
+		/// number, since its id is not a SimHashes member. An element whose `idx` differs from its
+		/// list position is written as `pos:name@idx`.
+		/// </summary>
+		[HarmonyPatch(typeof(ElementLoader), nameof(ElementLoader.Load))]
+		internal static class ElementLoader_Load_LogIndexTable
+		{
+			private static void Postfix()
+			{
+				List<Element> elements = ElementLoader.elements;
+				if (elements == null)
+				{
+					return;
+				}
+
+				var line = new System.Text.StringBuilder(8192);
+				line.Append("[OniFramework] ELEMIDX n=").Append(elements.Count);
+				for (int i = 0; i < elements.Count; i++)
+				{
+					Element e = elements[i];
+					line.Append(' ').Append(i).Append(':');
+					if (e == null)
+					{
+						line.Append("null");
+						continue;
+					}
+
+					line.Append(e.tag.Name);
+					if (e.idx != i)
+					{
+						line.Append('@').Append(e.idx);
+					}
+				}
+
+				Debug.Log(line.ToString());
+			}
+		}
+
+		/// <summary>
 		/// Gives every registered element the substance ART it needs to have a dropped-chunk
 		/// prefab, by borrowing a vanilla element of the same phase.
 		///
@@ -368,13 +445,17 @@ namespace OniFramework
 				return;
 			}
 
-			int repaired = 0;
+			int repaired = 0, bound = 0;
 			foreach (string id in RegisteredIds)
 			{
 				Element element = ElementLoader.FindElementByHash((SimHashes)Hash.SDBMLower(id));
-				if (element == null || element.substance == null
-					|| element.substance.anim != null)
+				if (element == null || element.substance == null)
 				{
+					continue;
+				}
+				if (element.substance.anim != null)
+				{
+					bound += BindAnims(element.substance);
 					continue;
 				}
 
@@ -396,14 +477,36 @@ namespace OniFramework
 				{
 					element.substance.material = donor.substance.material;
 				}
+				bound += BindAnims(element.substance);
 				repaired++;
 			}
 
-			if (repaired > 0)
+			if (repaired > 0 || bound > 0)
 			{
 				Debug.Log("[OniFramework] ElementRegistry: borrowed substance art for " + repaired
-					+ " registered element(s) so their dropped chunks have a prefab");
+					+ " registered element(s) so their dropped chunks have a prefab; bound the anim list of " + bound);
 			}
+		}
+
+		private static readonly AccessTools.FieldRef<Substance, KAnimFile[]> SubstanceAnims =
+			AccessTools.FieldRefAccess<Substance, KAnimFile[]>("anims");
+
+		/// <summary>
+		/// Vanilla's <c>SubstanceTable.BindAnimList</c> copies <c>anim</c> into the
+		/// internal <c>anims</c> list, but it runs before a registered element has borrowed its art, so the list
+		/// stays null. <c>BottleEmptier.StartMeter</c> hands that list to <c>SwapAnims</c>
+		/// and a Canister Emptier holding Nitrogen threw a NullReferenceException there. Same rule as vanilla:
+		/// fill only an empty list. Returns 1 when it filled one.
+		/// </summary>
+		private static int BindAnims(Substance substance)
+		{
+			KAnimFile[] anims = SubstanceAnims(substance);
+			if (substance.anim == null || (anims != null && anims.Length > 0))
+			{
+				return 0;
+			}
+			SubstanceAnims(substance) = new KAnimFile[] { substance.anim };
+			return 1;
 		}
 
 		/// <summary>

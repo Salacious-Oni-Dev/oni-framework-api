@@ -29,6 +29,11 @@ namespace OniFramework
 		/// <summary>The bundle file name of the framework's own shaders.</summary>
 		public const string FrameworkBundle = "oniframework-shaders";
 
+		/// <summary>The bundle file name of the framework's compute shaders (kanim2 GPU pack),
+		/// beside OniFramework.dll. Separate from <see cref="FrameworkBundle"/> so adding a kernel never moves the
+		/// graphics bundle's md5.</summary>
+		public const string ComputeBundle = "oniframework-compute";
+
 		private static readonly Dictionary<string, AssetBundle> byPath =
 			new Dictionary<string, AssetBundle>(StringComparer.OrdinalIgnoreCase);
 		private static readonly Dictionary<string, AssetBundle> byName =
@@ -95,6 +100,55 @@ namespace OniFramework
 				return null;
 			}
 			return shader;
+		}
+
+		/// <summary>
+		/// A compute shader from the framework's compute bundle (<see cref="ComputeBundle"/>, beside OniFramework.dll),
+		/// or null. <paramref name="name"/> is the asset's name, which for a compute shader is its file name without
+		/// <c>.compute</c> (a compute shader has no ShaderLab name).
+		/// </summary>
+		public static ComputeShader LoadComputeFramework(string name, Action<string> log = null)
+		{
+			return LoadCompute(FrameworkDirectory(), ComputeBundle, name, log);
+		}
+
+		/// <summary>
+		/// A compute shader called <paramref name="name"/> out of the bundle file <paramref name="bundleName"/> in
+		/// <paramref name="directory"/>, through the same one-load-per-process cache as <see cref="Load"/>. Null on any
+		/// failure, and also when the player's device has no compute support (<c>SystemInfo.supportsComputeShaders</c>
+		/// false), each written to <paramref name="log"/> naming the step.
+		/// </summary>
+		public static ComputeShader LoadCompute(string directory, string bundleName, string name,
+			Action<string> log = null)
+		{
+			if (log == null)
+			{
+				log = FrameworkLog.Info;
+			}
+			if (!SystemInfo.supportsComputeShaders)
+			{
+				log($"ShaderBundles: SystemInfo.supportsComputeShaders is FALSE on {SystemInfo.graphicsDeviceType}; "
+					+ $"no compute shader '{name}'");
+				return null;
+			}
+			AssetBundle bundle = LoadBundle(directory, bundleName, log);
+			if (bundle == null)
+			{
+				return null;
+			}
+			// Bundle assets are keyed by path (see Load); match the asset's own name over every entry.
+			string[] assets = bundle.GetAllAssetNames();
+			for (int i = 0; i < assets.Length; i++)
+			{
+				ComputeShader candidate = bundle.LoadAsset<ComputeShader>(assets[i]);
+				if (candidate != null && candidate.name == name)
+				{
+					return candidate;
+				}
+			}
+			log($"ShaderBundles: '{bundleName}' loaded but holds no compute shader called '{name}' -- it holds: "
+				+ string.Join(", ", assets));
+			return null;
 		}
 
 		/// <summary>The folder OniFramework.dll was loaded from, or null when it is not loaded.

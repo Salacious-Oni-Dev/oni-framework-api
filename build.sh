@@ -90,6 +90,20 @@ echo "built OniFramework.Library/bin/Release/OniFramework.Library.dll  ($LIB_VER
 dotnet build OniFramework/OniFramework.csproj -c Release --nologo -v minimal
 echo "built OniFramework/bin/Release/OniFramework.dll  ($VERSION)"
 
+# THE NAVIGATOR'S DATA FILES: the Project Navigator window reads the JSON files in
+# OniFramework/navigator/ (generated data, kept in this repository). They are copied into the mod
+# folder on every build; ONI_NAVIGATOR_DATA points at another folder of the same files.
+OUT=OniFramework/bin/Release
+rm -rf "$OUT/navigator"
+NAV_DATA=${ONI_NAVIGATOR_DATA:-OniFramework/navigator}
+if ls "$NAV_DATA"/*.json >/dev/null 2>&1; then
+  mkdir -p "$OUT/navigator"
+  cp "$NAV_DATA"/*.json "$OUT/navigator/"
+  echo "navigator data: $(ls "$OUT/navigator" | tr '\n' ' ')"
+else
+  echo "build.sh: no navigator data in $NAV_DATA, so the mod carries none" >&2
+fi
+
 # THE SDK SIMDLL, BUNDLED FOR SimDllDelivery. bin/Release is the mod folder (OniFramework.dll,
 # mod.yaml, mod_info.yaml), and native/ inside it carries the library, its SHA-256, the game
 # builds it supports and its version. A subfolder because the game's mod loader calls

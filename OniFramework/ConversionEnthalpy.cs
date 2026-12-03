@@ -1012,10 +1012,16 @@ namespace OniFramework
 			// The prefix is the temperature gate and does nothing at all while TemperatureGate
 			// is off, which is the default. It is installed unconditionally so the flag can be
 			// turned on and off in a live colony without re-patching.
-			harmony.Patch(convertMass,
-				new HarmonyMethod(AccessTools.Method(typeof(ConversionEnthalpy), "ConvertMassPrefix")),
-				null,
-				new HarmonyMethod(AccessTools.Method(typeof(ConversionEnthalpy), "ConvertMassTranspiler")));
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(ElementConverter), "ConvertMass", null,
+					PatchKind.Prefix, typeof(ConversionEnthalpy), "ConvertMassPrefix")
+				|| !PatchTable.Declare(harmony.Id, typeof(ElementConverter), "ConvertMass", null,
+					PatchKind.Transpiler, typeof(ConversionEnthalpy), "ConvertMassTranspiler"))
+			{
+				throw new InvalidOperationException(
+					"ConversionEnthalpy.Install could not patch ElementConverter.ConvertMass() (see the "
+					+ "patch table's MISSING line); the rule would silently do nothing.");
+			}
 
 			installed = true;
 		}

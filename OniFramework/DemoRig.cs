@@ -77,6 +77,9 @@ namespace OniFramework
 		/// </summary>
 		public static void HideVanillaHud()
 		{
+			// Narration already hides the parent canvases reversibly. Do not deactivate
+			// their children underneath that lease, or recorder stop cannot restore the HUD.
+			if (NarratorPresentation.Held) return;
 			EnsurePinnedResourcesPanelExists();
 
 			HideScreen(Object.FindFirstObjectByType<PlanScreen>());
@@ -289,29 +292,53 @@ namespace OniFramework
 				return;
 			}
 			hudCensusInstalled = true;
-			harmony.Patch(HarmonyLib.AccessTools.Method(typeof(Game), "OnPrefabInit"), null,
-				new HarmonyLib.HarmonyMethod(HarmonyLib.AccessTools.Method(typeof(DemoRig),
-					nameof(GamePrefabInitCensusPostfix))));
-			harmony.Patch(HarmonyLib.AccessTools.Method(typeof(Game), "OnSpawn"), null,
-				new HarmonyLib.HarmonyMethod(HarmonyLib.AccessTools.Method(typeof(DemoRig),
-					nameof(GameSpawnCensusPostfix))));
-			harmony.Patch(HarmonyLib.AccessTools.Method(typeof(KScreen), "Deactivate"),
-				new HarmonyLib.HarmonyMethod(HarmonyLib.AccessTools.Method(typeof(DemoRig),
-					nameof(KScreenDeactivateCensusPrefix))));
+			// Declared in the patch table.
+			PatchTable.Declare(harmony.Id, typeof(Game), "OnPrefabInit", null, PatchKind.Postfix,
+				typeof(DemoRig), nameof(GamePrefabInitCensusPostfix));
+			PatchTable.Declare(harmony.Id, typeof(Game), "OnSpawn", null, PatchKind.Postfix,
+				typeof(DemoRig), nameof(GameSpawnCensusPostfix));
+			PatchTable.Declare(harmony.Id, typeof(KScreen), "Deactivate", null, PatchKind.Prefix,
+				typeof(DemoRig), nameof(KScreenDeactivateCensusPrefix));
 
 			// WHO CREATES THEM. On a canvas, TopRight and BottomPanelRight are already empty at
 			// Game.OnPrefabInit and nothing destroyed, so a canvas never gets these
 			// screens. Instantiate is synchronous -- Awake, then OnPrefabInit, run inside the call --
 			// so a stack taken in each screen's own OnPrefabInit names whatever instantiated it in a
 			// game that does have them.
-			System.Type[] created = { typeof(OverlayMenu), typeof(ToolMenu), typeof(NotificationScreen),
-				typeof(PinnedResourcesPanel) };
-			foreach (System.Type type in created)
+			// One literal Declare row per screen, so check-table resolves each target
+			// instead of reporting a loop's computed type as DYNAMIC. Each is declared on the screen itself, as
+			// before: Declare's lookup would otherwise fall back to an inherited OnPrefabInit and stamp every screen.
+			if (DeclaresPrefabInit(typeof(OverlayMenu)))
 			{
-				harmony.Patch(HarmonyLib.AccessTools.DeclaredMethod(type, "OnPrefabInit"), null,
-					new HarmonyLib.HarmonyMethod(HarmonyLib.AccessTools.Method(typeof(DemoRig),
-						nameof(HudScreenPrefabInitCensusPostfix))));
+				PatchTable.Declare(harmony.Id, typeof(OverlayMenu), "OnPrefabInit", null, PatchKind.Postfix,
+					typeof(DemoRig), nameof(HudScreenPrefabInitCensusPostfix));
 			}
+			if (DeclaresPrefabInit(typeof(ToolMenu)))
+			{
+				PatchTable.Declare(harmony.Id, typeof(ToolMenu), "OnPrefabInit", null, PatchKind.Postfix,
+					typeof(DemoRig), nameof(HudScreenPrefabInitCensusPostfix));
+			}
+			if (DeclaresPrefabInit(typeof(NotificationScreen)))
+			{
+				PatchTable.Declare(harmony.Id, typeof(NotificationScreen), "OnPrefabInit", null, PatchKind.Postfix,
+					typeof(DemoRig), nameof(HudScreenPrefabInitCensusPostfix));
+			}
+			if (DeclaresPrefabInit(typeof(PinnedResourcesPanel)))
+			{
+				PatchTable.Declare(harmony.Id, typeof(PinnedResourcesPanel), "OnPrefabInit", null, PatchKind.Postfix,
+					typeof(DemoRig), nameof(HudScreenPrefabInitCensusPostfix));
+			}
+		}
+
+		private static bool DeclaresPrefabInit(System.Type type)
+		{
+			if (HarmonyLib.AccessTools.DeclaredMethod(type, "OnPrefabInit") != null)
+			{
+				return true;
+			}
+			Debug.LogWarning("[OniFramework] " + HudCensusFlag + ": " + type.Name
+				+ " declares no OnPrefabInit; its creation is not traced");
+			return false;
 		}
 
 		private static void HudScreenPrefabInitCensusPostfix(KMonoBehaviour __instance)

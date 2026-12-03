@@ -696,7 +696,7 @@ namespace OniFramework
 				}
 			}
 
-			List<Prefab.template_amount_value> passThrough = null;
+			List<TemplateAmountValue> passThrough = null;
 			if (settings != null)
 			{
 				foreach (KeyValuePair<string, float> setting in settings)
@@ -707,9 +707,9 @@ namespace OniFramework
 					}
 					if (passThrough == null)
 					{
-						passThrough = new List<Prefab.template_amount_value>();
+						passThrough = new List<TemplateAmountValue>();
 					}
-					passThrough.Add(new Prefab.template_amount_value(setting.Key, setting.Value));
+					passThrough.Add(new TemplateAmountValue(setting.Key, setting.Value));
 				}
 			}
 

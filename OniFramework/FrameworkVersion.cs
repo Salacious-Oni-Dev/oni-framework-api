@@ -155,6 +155,8 @@ namespace OniFramework
 					+ Version + " (MAJOR " + major + "). A differing MAJOR means an API this mod "
 					+ "calls has changed shape, so this is incompatible in both directions. "
 					+ "Loaded from: " + (Location ?? "<unknown>"));
+				// The host applies none of a floor-failed mod's queued patches.
+				PatchTable.FloorFailed(consumer);
 				return false;
 			}
 
@@ -164,6 +166,8 @@ namespace OniFramework
 					+ requiredMajor + "." + requiredMinor + " or newer, but the loaded framework is "
 					+ Version + ". The API surface this mod calls was added after this build. "
 					+ "Update OniFramework. Loaded from: " + (Location ?? "<unknown>"));
+				// The host applies none of a floor-failed mod's queued patches.
+				PatchTable.FloorFailed(consumer);
 				return false;
 			}
 

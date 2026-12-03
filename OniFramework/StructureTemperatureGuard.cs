@@ -80,9 +80,10 @@ namespace OniFramework
 			}
 			installed = true;
 
-			MethodInfo target = AccessTools.Method(typeof(StructureTemperatureComponents),
-				"OnGetTemperature", new System.Type[] { typeof(PrimaryElement) });
-			if (target == null)
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(StructureTemperatureComponents), "OnGetTemperature",
+				new System.Type[] { typeof(PrimaryElement) },
+				PatchKind.Postfix, typeof(StructureTemperatureGuard), nameof(SubstituteUnpublished)))
 			{
 				Debug.LogWarning("[OniFramework] StructureTemperatureGuard: "
 					+ "StructureTemperatureComponents.OnGetTemperature(PrimaryElement) not found, "
@@ -90,10 +91,6 @@ namespace OniFramework
 					+ "active before the sim publishes its first frame. See the class comment.");
 				return;
 			}
-
-			harmony.Patch(target,
-				postfix: new HarmonyMethod(AccessTools.Method(typeof(StructureTemperatureGuard),
-					nameof(SubstituteUnpublished))));
 			Debug.Log("[OniFramework] StructureTemperatureGuard installed; a canvas building whose "
 				+ "sim temperature has not been published yet reports its build temperature "
 				+ "instead of absolute zero.");

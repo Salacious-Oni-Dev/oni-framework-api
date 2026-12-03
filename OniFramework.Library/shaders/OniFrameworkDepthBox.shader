@@ -8,7 +8,7 @@
 // (largest s) is the face, the back plane when every side is further. Each face is the touching
 // tile's own material texture (_FloorTex.. set per building), with world UVs that carry on from
 // that tile into the depth, divided by its _WorldUVScale exactly as Klei/Substance does. When the
-// face's edge of the opening has a backwall building on it (owner ruling D8: drywall, tempshift
+// face's edge of the opening has a backwall building on it (by design: drywall, tempshift
 // plate, a wallpaper facade), _FaceTile marks the face and it shows that building's own sprite
 // instead: the frame's atlas rectangle (_FloorRect..: u0, v0 at the sprite's bottom-left, du, dv)
 // repeated once per cell into the depth, times the building's tint (_FloorTint..), then recoloured

@@ -354,6 +354,9 @@ namespace OniFramework
 		//   Stationeers' Water A/B                    refit through 373.15 K    PREFERENCE
 		//   critical point 643.714 K at 6 MPa          kept                      MATCH
 		//   A * T^B form (Stationeers' evaporation pressure) kept                MATCH
+		//   low-T saturation pressure, a consequence of the refit: 298.15 K 18.90 kPa fitted
+		//   against 3.17 real (13.72 before). Left as is because no gameplay reader worked at
+		//   room temperature; a lower segment below 373.15 K on this same curve is planned.
 		//
 		// WHAT IT MOVES, measured from the two pairs. Boiling at 1 atm 384.01 -> 373.15 K (so a
 		// cell boils at Klei's 372.5 K again, the max of the two). Saturation pressure RISES at

@@ -92,10 +92,17 @@ namespace OniFramework
 		// land it a tick after its water, on a tile the water has already left -- cargo carried by
 		// nothing, the audit's own defect. Its credit counters are its own (PayloadCarriedInKg,
 		// PayloadReconcileShortKg); the gas credit counters stay gas.
+		//
+		// ONE LANE PER COMPONENT (0.111, Alpha 3 #8). A payload property of arity N -- the eight
+		// solute lanes of `chem.solute_mass` -- is N lanes, consecutive, one per component, each
+		// carried, credited, counted and released exactly as an arity-1 payload is. The rest of the
+		// carriage never learns the difference: it moves lanes. Only the three places that name a
+		// lane to the outside need the component -- the sim read (SourceLane), the consumed record
+		// (which carries Component), and the save (which stores a lane KEY, below).
 
 		/// <summary>
 		/// Where a payload goes when its carrier cannot keep it: a destroyed pipe, a consumed
-		/// chunk nobody claimed, a timed-out consumer. The owner decides what its matter becomes
+		/// chunk nobody claimed, a timed-out consumer. The callback decides what its matter becomes
 		/// there -- put it back into the liquid on that cell, drop it as a solid, boil it off --
 		/// because this class only knows it is kilograms. It MUST put it somewhere: every call is
 		/// counted in <see cref="PayloadReleasedKg"/>, and a callback that drops it has deleted
@@ -104,10 +111,26 @@ namespace OniFramework
 		/// </summary>
 		public delegate void PayloadExit(int cell, float kg, float temperatureK);
 
-		/// <summary>How many payloads besides dissolved gas one session can register.</summary>
-		public const int MaxPayloads = 8;
+		/// <summary>
+		/// <see cref="PayloadExit"/> for a payload of more than one component: the same contract,
+		/// told which <paramref name="component"/> (0..arity-1) the kilograms were.
+		/// </summary>
+		public delegate void PayloadComponentExit(int cell, int component, float kg,
+			float temperatureK);
 
+		/// <summary>
+		/// How many payload LANES besides dissolved gas one session can register: one per
+		/// arity-1 payload, N per arity-N payload.
+		/// </summary>
+		public const int MaxPayloads = 16;
+
+		// Per payload LANE, index `lane - Lanes`. payloadNames holds the lane's KEY, which is what
+		// the save stores and PayloadName returns: the property name itself for an arity-1 payload,
+		// "<name>#<component>" for each component of a wider one (KeyOf). payloadProperties holds
+		// the property name the sim knows, payloadComponents the component of it the lane carries.
 		private static readonly List<string> payloadNames = new List<string>();
+		private static readonly List<string> payloadProperties = new List<string>();
+		private static readonly List<int> payloadComponents = new List<int>();
 		private static readonly List<PayloadExit> payloadExits = new List<PayloadExit>();
 		private static int[] payloadIndex = new int[MaxPayloads];
 		private static long payloadIndexGeneration = long.MinValue;
@@ -122,11 +145,11 @@ namespace OniFramework
 
 		/// <summary>
 		/// Lanes per carrier array: the <see cref="Lanes"/> gas lanes, then one per registered
-		/// payload. Equal to <see cref="Lanes"/> in a session that registered none.
+		/// payload component. Equal to <see cref="Lanes"/> in a session that registered none.
 		/// </summary>
 		public static int Width { get { return Lanes + payloadNames.Count; } }
 
-		/// <summary>Payloads registered since the game started.</summary>
+		/// <summary>Payload lanes registered since the game started (an arity-N payload counts N).</summary>
 		public static int PayloadCount { get { return payloadNames.Count; } }
 
 		/// <summary>
@@ -149,7 +172,51 @@ namespace OniFramework
 		/// </summary>
 		public static int RegisterPayload(string propertyName, PayloadExit exit)
 		{
-			if (string.IsNullOrEmpty(propertyName) || exit == null)
+			if (exit == null)
+			{
+				return RegisterPayloadLanes(propertyName, 1, null);
+			}
+			return RegisterPayloadLanes(propertyName, 1, new PayloadExit[] { exit });
+		}
+
+		/// <summary>
+		/// <see cref="RegisterPayload(string, PayloadExit)"/> for a property of
+		/// <paramref name="arity"/> components (1..<see cref="MaxPayloads"/>): every component
+		/// rides its own lane, the lanes consecutive, so component c is on the returned lane + c
+		/// (<see cref="PayloadLane(string, int)"/> gives the same). Each lane is carried, counted
+		/// and released on its own; <paramref name="exit"/> is told the component. The whole
+		/// payload is refused, no lane registered, if its lanes do not fit under
+		/// <see cref="MaxPayloads"/>. Registering the same name twice with the same arity returns
+		/// the lane it already has; with another arity it is refused.
+		///
+		/// The arity is checked against the sim's own registration in every world: a component the
+		/// property does not have is carried as nothing and said once in the log.
+		/// </summary>
+		public static int RegisterPayload(string propertyName, int arity, PayloadComponentExit exit)
+		{
+			if (arity < 1 || arity > MaxPayloads)
+			{
+				FrameworkLog.Error("DissolvedCargo.RegisterPayload(\"" + propertyName
+					+ "\"): arity must be 1.." + MaxPayloads + ", not " + arity + ".");
+				return -1;
+			}
+			if (exit == null)
+			{
+				return RegisterPayloadLanes(propertyName, arity, null);
+			}
+			PayloadExit[] exits = new PayloadExit[arity];
+			for (int c = 0; c < arity; c++)
+			{
+				int component = c;
+				exits[c] = (cell, kg, temperatureK) => exit(cell, component, kg, temperatureK);
+			}
+			return RegisterPayloadLanes(propertyName, arity, exits);
+		}
+
+		// The one registration path: `arity` lanes for `propertyName`, one exit each.
+		private static int RegisterPayloadLanes(string propertyName, int arity, PayloadExit[] exits)
+		{
+			if (string.IsNullOrEmpty(propertyName) || exits == null)
 			{
 				FrameworkLog.Error("DissolvedCargo.RegisterPayload: a payload needs its full "
 					+ "property name and an exit callback. Without an exit, a payload whose carrier "
@@ -162,10 +229,18 @@ namespace OniFramework
 					+ "\" is the dissolved-gas property, which is carried already.");
 				return -1;
 			}
-			int existing = payloadNames.IndexOf(propertyName);
+			int existing = payloadProperties.IndexOf(propertyName);
 			if (existing >= 0)
 			{
-				return Lanes + existing;
+				int had = payloadProperties.LastIndexOf(propertyName) - existing + 1;
+				if (had == arity)
+				{
+					return Lanes + existing;
+				}
+				FrameworkLog.Error("DissolvedCargo.RegisterPayload(\"" + propertyName
+					+ "\"): refused, it is registered already with arity " + had + ", not "
+					+ arity + ".");
+				return -1;
 			}
 			if (widthFrozen)
 			{
@@ -174,29 +249,72 @@ namespace OniFramework
 					+ "Register from OnLoad.");
 				return -1;
 			}
-			if (payloadNames.Count >= MaxPayloads)
+			if (payloadNames.Count + arity > MaxPayloads)
 			{
 				FrameworkLog.Error("DissolvedCargo.RegisterPayload(\"" + propertyName
-					+ "\"): refused, " + MaxPayloads + " payloads are registered already.");
+					+ "\"): refused, " + arity + " more lane(s) would pass " + MaxPayloads
+					+ "; " + payloadNames.Count + " are registered already.");
 				return -1;
 			}
-			payloadNames.Add(propertyName);
-			payloadExits.Add(exit);
-			int lane = Lanes + payloadNames.Count - 1;
-			FrameworkLog.Info("DissolvedCargo: payload \"" + propertyName + "\" carried on lane "
-				+ lane);
-			return lane;
+			int first = Lanes + payloadNames.Count;
+			for (int c = 0; c < arity; c++)
+			{
+				payloadNames.Add(KeyOf(propertyName, arity, c));
+				payloadProperties.Add(propertyName);
+				payloadComponents.Add(c);
+				payloadExits.Add(exits[c]);
+			}
+			// A registration changes which property each lane reads; drop the per-world cache.
+			payloadIndexGeneration = long.MinValue;
+			FrameworkLog.Info("DissolvedCargo: payload \"" + propertyName + "\" carried on lane"
+				+ (arity == 1 ? " " + first : "s " + first + ".." + (first + arity - 1)));
+			return first;
 		}
 
-		/// <summary>The lane <paramref name="propertyName"/> was registered on, or -1.</summary>
+		// The lane KEY saved for component `c` of a payload of `arity`: the bare name for arity 1,
+		// so a save written before 0.111 reads back unchanged.
+		private static string KeyOf(string propertyName, int arity, int c)
+		{
+			return arity == 1 ? propertyName : propertyName + "#" + c;
+		}
+
+		/// <summary>
+		/// The lane <paramref name="propertyName"/> was registered on, or -1. Also takes a lane
+		/// KEY as <see cref="PayloadName"/> returns it ("<c>name#c</c>" for a component of a wider
+		/// payload); a bare name of a wider payload gives its component 0.
+		/// </summary>
 		public static int PayloadLane(string propertyName)
 		{
-			int i = string.IsNullOrEmpty(propertyName) ? -1 : payloadNames.IndexOf(propertyName);
+			if (string.IsNullOrEmpty(propertyName))
+			{
+				return -1;
+			}
+			int i = payloadNames.IndexOf(propertyName);
+			if (i < 0)
+			{
+				i = payloadProperties.IndexOf(propertyName);
+			}
 			return i < 0 ? -1 : Lanes + i;
 		}
 
-		/// <summary>The property name registered on <paramref name="lane"/>, or null for a gas
-		/// lane or one nothing registered.</summary>
+		/// <summary>The lane component <paramref name="component"/> of
+		/// <paramref name="propertyName"/> rides on, or -1.</summary>
+		public static int PayloadLane(string propertyName, int component)
+		{
+			int first = string.IsNullOrEmpty(propertyName) || component < 0
+				? -1 : payloadProperties.IndexOf(propertyName);
+			if (first < 0)
+			{
+				return -1;
+			}
+			int i = first + component;
+			return i < payloadProperties.Count && payloadProperties[i] == propertyName
+				? Lanes + i : -1;
+		}
+
+		/// <summary>The KEY registered on <paramref name="lane"/>: the property name of an arity-1
+		/// payload, "<c>name#c</c>" for component c of a wider one; null for a gas lane or one
+		/// nothing registered. It is what a carrier's save stores.</summary>
 		public static string PayloadName(int lane)
 		{
 			int i = lane - Lanes;
@@ -272,25 +390,45 @@ namespace OniFramework
 			return new float[Width];
 		}
 
-		// The payload lane a consumed record's property is carried on, or -1. The sim's index for
-		// a name is per world, so the cache is dropped whenever the registrar opens a new one.
-		private static int PayloadLaneOfProperty(int propertyIdx)
+		// The sim's property index for every payload lane, refreshed whenever the registrar opens
+		// a new world (the index of a name is per world). A lane whose component the property does
+		// not have gets -1, said once per world: carried as nothing rather than read past the end.
+		private static void RefreshPayloadIndex()
+		{
+			if (payloadIndexGeneration == SimExtRegistrar.Generation)
+			{
+				return;
+			}
+			payloadIndexGeneration = SimExtRegistrar.Generation;
+			for (int i = 0; i < payloadNames.Count; i++)
+			{
+				int idx = SimExtCellProperties.Find(payloadProperties[i]);
+				SimExtCellProperties.Descriptor d;
+				if (idx >= 0 && payloadComponents[i] > 0
+					&& SimExtCellProperties.TryDescribe(payloadProperties[i], out d)
+					&& payloadComponents[i] >= d.Arity)
+				{
+					FrameworkLog.Error("DissolvedCargo: payload \"" + payloadProperties[i]
+						+ "\" was registered with component " + payloadComponents[i]
+						+ ", but the sim registers it with arity " + d.Arity
+						+ "; that lane carries nothing in this world.");
+					idx = -1;
+				}
+				payloadIndex[i] = idx;
+			}
+		}
+
+		// The payload lane a consumed record's property and component are carried on, or -1.
+		private static int PayloadLaneOfProperty(int propertyIdx, int component)
 		{
 			if (payloadNames.Count == 0 || propertyIdx < 0)
 			{
 				return -1;
 			}
-			if (payloadIndexGeneration != SimExtRegistrar.Generation)
-			{
-				payloadIndexGeneration = SimExtRegistrar.Generation;
-				for (int i = 0; i < payloadNames.Count; i++)
-				{
-					payloadIndex[i] = SimExtCellProperties.Find(payloadNames[i]);
-				}
-			}
+			RefreshPayloadIndex();
 			for (int i = 0; i < payloadNames.Count; i++)
 			{
-				if (payloadIndex[i] == propertyIdx)
+				if (payloadIndex[i] == propertyIdx && payloadComponents[i] == component)
 				{
 					return Lanes + i;
 				}
@@ -306,14 +444,7 @@ namespace OniFramework
 			{
 				return -1;
 			}
-			if (payloadIndexGeneration != SimExtRegistrar.Generation)
-			{
-				payloadIndexGeneration = SimExtRegistrar.Generation;
-				for (int k = 0; k < payloadNames.Count; k++)
-				{
-					payloadIndex[k] = SimExtCellProperties.Find(payloadNames[k]);
-				}
-			}
+			RefreshPayloadIndex();
 			return payloadIndex[i];
 		}
 
@@ -1681,29 +1812,30 @@ namespace OniFramework
 			float value;
 			if (lane >= Lanes)
 			{
-				// A payload: the same published-copy-first read, of its own property, component 0.
-				int i = lane - Lanes;
-				string name = PayloadName(lane);
-				if (name == null)
-				{
-					return 0f;
-				}
-				if (SimExtFrame.TryGetProperty(name, out published) && published.IsCurrent
-					&& published.TryReadFloat(SimExtFrame.PaddedCell(cell), out value, 0))
-				{
-					return value;
-				}
+				// A payload: the same published-copy-first read, of its own property and the
+				// component its lane carries. The index first, because it is -1 for a component the
+				// property does not have in this world (RefreshPayloadIndex).
 				int idx = PayloadPropertyIndex(lane);
 				if (idx < 0)
 				{
 					return 0f;
 				}
-				if (SimExtFrame.TickId != payloadPublishRequestedTick[i])
+				string property = payloadProperties[lane - Lanes];
+				int component = payloadComponents[lane - Lanes];
+				if (SimExtFrame.TryGetProperty(property, out published) && published.IsCurrent
+					&& published.TryReadFloat(SimExtFrame.PaddedCell(cell), out value, component))
 				{
-					payloadPublishRequestedTick[i] = SimExtFrame.TickId;
+					return value;
+				}
+				// One publish request per PROPERTY per tick, kept on its first lane: the published
+				// copy holds every component, so the other lanes of a wide payload ride on it.
+				int first = payloadProperties.IndexOf(property);
+				if (SimExtFrame.TickId != payloadPublishRequestedTick[first])
+				{
+					payloadPublishRequestedTick[first] = SimExtFrame.TickId;
 					SimExtCellProperties.Publish(idx, true);
 				}
-				return SimExtCellProperties.TryReadFloat(idx, cell, out value) ? value : 0f;
+				return SimExtCellProperties.TryReadFloat(idx, cell, out value, component) ? value : 0f;
 			}
 			if (SimExtFrame.TryGetProperty(DissolvedGas.PropertyName, out published)
 				&& published.IsCurrent
@@ -2191,11 +2323,13 @@ namespace OniFramework
 		// The same for a registered payload's records, which DissolvedGas does not forward.
 		private static void OnPayloadConsumed(LiquidPayloadConsumed r)
 		{
-			if (payloadNames.Count == 0 || r.Component != 0 || !(r.Amount > 0f))
+			if (payloadNames.Count == 0 || r.Component < 0 || !(r.Amount > 0f))
 			{
 				return;
 			}
-			int lane = PayloadLaneOfProperty(r.PropertyIdx);
+			// Each component of a wide payload is its own lane; a component nobody registered (an
+			// arity-1 registration of a wider property) finds none and is left to the sim's record.
+			int lane = PayloadLaneOfProperty(r.PropertyIdx, r.Component);
 			if (lane < 0)
 			{
 				return;

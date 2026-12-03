@@ -221,6 +221,22 @@ try {
   } else {
     [Console]::Error.WriteLine('build.ps1: no sim/build/SimDLL.dll found (set ONI_SIM_REPO), so the mod carries no SimDLL')
   }
+
+  # THE NAVIGATOR'S DATA FILES: the Project Navigator window reads the JSON files in
+  # OniFramework\navigator\ (generated data, kept in this repository). They are copied into the mod
+  # folder on every build; ONI_NAVIGATOR_DATA points at another folder of the same files.
+  $nav = Join-Path $out 'navigator'
+  if (Test-Path -LiteralPath $nav) { Remove-Item -LiteralPath $nav -Recurse -Force }
+  $navData = $env:ONI_NAVIGATOR_DATA
+  if (-not $navData) { $navData = 'OniFramework\navigator' }
+  $navFiles = @(Get-ChildItem -LiteralPath $navData -Filter '*.json' -File -ErrorAction SilentlyContinue)
+  if ($navFiles.Count -gt 0) {
+    New-Item -ItemType Directory -Force -Path $nav | Out-Null
+    foreach ($f in $navFiles) { Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $nav $f.Name) }
+    Write-Output "navigator data: $(($navFiles | ForEach-Object { $_.Name }) -join ' ')"
+  } else {
+    [Console]::Error.WriteLine("build.ps1: no navigator data in $navData, so the mod carries none")
+  }
 } finally {
   Pop-Location
   $env:PATH = $savedPath

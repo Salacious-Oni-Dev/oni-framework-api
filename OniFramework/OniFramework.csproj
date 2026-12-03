@@ -6,8 +6,13 @@
          is emitted from this and nothing reads it. The version that actually ships is the one
          build.sh writes into Version.generated.cs from the VERSION file plus git; kept here
          only so a reader who looks for a version in the csproj is sent to the real one. -->
-    <Version>0.128.0</Version>
+    <Version>0.3.0</Version>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- The Navigator's data files (Catalog.cs) are JSON; the game ships Newtonsoft.Json in its
+         Managed folder, so this is a reference only, never copied into the mod. -->
+    <Reference Include="Newtonsoft.Json"><HintPath>$(ModLibDir)Newtonsoft.Json.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
   <ItemGroup>
     <Compile Include="Version.generated.cs" />
     <Compile Include="BuildStamp.cs" />
@@ -20,13 +25,30 @@
     <Compile Include="ThermalMassBonus.cs" />
     <Compile Include="MaterialProperties.cs" />
     <Compile Include="DemoNarrator.cs" />
+    <Compile Include="NarratorPresentation.cs" />
     <Compile Include="DemoRig.cs" />
     <Compile Include="RigHarness.cs" />
     <Compile Include="RigRegistry.cs" />
+    <Compile Include="SimTick.cs" />
+    <Compile Include="ElementChokepoints.cs" />
+    <Compile Include="ModSprites.cs" />
+    <Compile Include="Localisation.cs" />
+    <Compile Include="Codex.cs" />
+    <Compile Include="Catalog.cs" />
+    <Compile Include="Navigator.cs" />
+    <Compile Include="NavigatorScreen.cs" />
+    <Compile Include="NavigatorWidgets.cs" />
+    <Compile Include="NavigatorPeriodicView.cs" />
+    <Compile Include="NavigatorCard.cs" />
+    <Compile Include="NavigatorChart.cs" />
+    <Compile Include="NavigatorCharts.cs" />
+    <Compile Include="NavigatorSubstancesView.cs" />
+    <Compile Include="NavigatorRig.cs" />
     <Compile Include="BlueprintWorld.cs" />
     <Compile Include="StructureTemperatureGuard.cs" />
     <Compile Include="BlueprintBuilder.cs" />
     <Compile Include="RigDiagnostics.cs" />
+    <Compile Include="RunRecorder.cs" />
     <Compile Include="RigCrashScreen.cs" />
     <Compile Include="GasMixtureFacade.cs" />
     <Compile Include="AtmosphereFacade.cs" />
@@ -40,6 +62,9 @@
     <Compile Include="PipeHeatExchange.cs" />
     <Compile Include="PhaseVessel.cs" />
     <Compile Include="Convection.cs" />
+    <Compile Include="PlanetaryEnvironment.cs" />
+    <Compile Include="SunPath.cs" />
+    <Compile Include="SunPathOverlay.cs" />
     <Compile Include="PhysicsFacade.cs" />
     <Compile Include="PowerHeat.cs" />
     <Compile Include="EnergyLedgerFacade.cs" />
@@ -63,6 +88,7 @@
     <Compile Include="SimExtMessages.cs" />
     <Compile Include="SimRooms.cs" />
     <Compile Include="SimRaycast.cs" />
+    <Compile Include="Chemistry.cs" />
     <Compile Include="SimFields.cs" />
     <Compile Include="SimProfile.cs" />
     <Compile Include="SimCorpus.cs" />
@@ -90,6 +116,7 @@
     <Compile Include="SmokeHaze.cs" />
     <Compile Include="FireLights.cs" />
     <Compile Include="FireVisuals.cs" />
+
     <Compile Include="Effervescence.cs" />
     <Compile Include="Hydrostatics.cs" />
     <Compile Include="MixturePhase.cs" />
@@ -101,8 +128,22 @@
     <Compile Include="OverlayTextureCache.cs" />
     <Compile Include="PipeFlowField.cs" />
     <Compile Include="LibraryForwards.cs" />
+    <Compile Include="LogisticsLedger.cs" />
+    <Compile Include="LogisticsNodes.cs" />
+    <Compile Include="LogisticsExchanges.cs" />
+    <Compile Include="DuplicantNeeds.cs" />
+    <Compile Include="Kanim2Loader.cs" />
+    <Compile Include="Kanim2LoaderReload.cs" />
+    <Compile Include="Kanim2Adoption.cs" />
+    <Compile Include="Kanim2Params.cs" />
+    <Compile Include="Kanim2Effects.cs" />
+    <Compile Include="Kanim2Xform.cs" />
+    <Compile Include="AnimDrive.cs" />
+    <Compile Include="Kanim2Events.cs" />
+    <Compile Include="Kanim2Gpu.cs" />
     <None Include="mod.yaml" CopyToOutputDirectory="PreserveNewest" />
     <None Include="mod_info.yaml" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="rigs/navigator.yaml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- The sim-free half (OniFramework.Library). Compile-time only: Private=false keeps
        OniFramework.Library.dll out of this mod's folder, because it ships as its own mod and

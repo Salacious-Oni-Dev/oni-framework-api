@@ -133,13 +133,14 @@ namespace OniFramework
 				return;
 			}
 			installed = true;
-			harmony.Patch(AccessTools.Method(typeof(ConduitFlow), "AddElement"),
-				postfix: new HarmonyMethod(typeof(PipeFlowField), nameof(AddElementPostfix)));
-			harmony.Patch(AccessTools.Method(typeof(ConduitFlow), "RemoveElement",
-					new[] { typeof(ConduitFlow.Conduit), typeof(float) }),
-				postfix: new HarmonyMethod(typeof(PipeFlowField), nameof(RemoveElementPostfix)));
-			harmony.Patch(AccessTools.Method(typeof(ConduitFlow), "Sim200ms"),
-				prefix: new HarmonyMethod(typeof(PipeFlowField), nameof(Sim200msPrefix)));
+			// Declared in the patch table.
+			PatchTable.Declare(harmony.Id, typeof(ConduitFlow), "AddElement", null,
+				PatchKind.Postfix, typeof(PipeFlowField), nameof(AddElementPostfix));
+			PatchTable.Declare(harmony.Id, typeof(ConduitFlow), "RemoveElement",
+				new[] { typeof(ConduitFlow.Conduit), typeof(float) },
+				PatchKind.Postfix, typeof(PipeFlowField), nameof(RemoveElementPostfix));
+			PatchTable.Declare(harmony.Id, typeof(ConduitFlow), "Sim200ms", null,
+				PatchKind.Prefix, typeof(PipeFlowField), nameof(Sim200msPrefix));
 		}
 
 		/// <summary>The flow out of <paramref name="cell"/>'s pipe tile. False when the tile

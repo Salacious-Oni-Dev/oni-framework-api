@@ -171,8 +171,15 @@ namespace OniFramework
 					"ColdBreatherHeat.Install could not find ColdBreather.lastEmitTag.");
 			}
 
-			harmony.Patch(onSimEmitted, new HarmonyMethod(
-				AccessTools.Method(typeof(ColdBreatherHeat), "OnSimEmittedPrefix")));
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(ColdBreather), "OnSimEmitted",
+				new[] { typeof(Sim.MassEmittedCallback) }, PatchKind.Prefix,
+				typeof(ColdBreatherHeat), "OnSimEmittedPrefix"))
+			{
+				throw new InvalidOperationException(
+					"ColdBreatherHeat.Install could not patch ColdBreather.OnSimEmitted (see the patch "
+					+ "table's MISSING line); the heat-deletion channel would stay switched on.");
+			}
 
 			installed = true;
 		}

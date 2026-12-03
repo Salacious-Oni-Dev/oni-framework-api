@@ -25,7 +25,7 @@ namespace OniFramework
 	/// Hunger, age, fertility, happiness and overcrowding are left to their vanilla monitors, which
 	/// tick on the sim clock whether a brain runs or not. A stored critter stays in its room's
 	/// creature list (it is still in the room), and the room counts <see cref="BackspaceCells"/>
-	/// extra cells for overcrowding (owner ruling D1 b).
+	/// extra cells for overcrowding, by design.
 	///
 	/// A critter comes back out (<see cref="Release"/>) to be groomed: when a ranch station picks
 	/// it, or, if none has, when it is due a grooming and a running station shares its room. It goes
@@ -132,10 +132,11 @@ namespace OniFramework
 		{
 			// SetFacing is the first Enter action of CritterCondoStates.interact, which then plays the
 			// critter's cc_working anims on SceneLayer.BuildingUse (the climb).
-			harmony.Patch(AccessTools.Method(typeof(CritterCondoStates), "SetFacing"),
-				postfix: new HarmonyMethod(typeof(CritterLedger), nameof(AtCondoDoor)));
-			harmony.Patch(AccessTools.PropertyGetter(typeof(OvercrowdingMonitor.Instance), nameof(OvercrowdingMonitor.Instance.RegionSize)),
-				postfix: new HarmonyMethod(typeof(CritterLedger), nameof(AddBackspaceCells)));
+			// Declared in the patch table.
+			PatchTable.Declare(harmony.Id, typeof(CritterCondoStates), "SetFacing", null,
+				PatchKind.Postfix, typeof(CritterLedger), nameof(AtCondoDoor));
+			PatchTable.Declare(harmony.Id, typeof(OvercrowdingMonitor.Instance), nameof(OvercrowdingMonitor.Instance.RegionSize), null,
+				PatchKind.Postfix, typeof(CritterLedger), nameof(AddBackspaceCells), methodType: MethodType.Getter);
 		}
 
 		/// <summary>Creature brains in the world, and how many of them run (for a before/after).</summary>

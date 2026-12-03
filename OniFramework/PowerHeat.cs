@@ -358,17 +358,15 @@ namespace OniFramework
 			// the getter was the fragile one; pushing a native field instead removes all of
 			// that. Sim200ms is also exactly the right sweep to ride on: it already visits
 			// every building with a structure temperature, once every 200 ms.
-			MethodInfo sim200ms = AccessTools.Method(
-				typeof(StructureTemperatureComponents), "Sim200ms", new Type[] { typeof(float) });
-			if (sim200ms == null)
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(StructureTemperatureComponents), "Sim200ms",
+				new Type[] { typeof(float) }, PatchKind.Postfix, typeof(PowerHeat), "Sim200msPostfix"))
 			{
 				throw new InvalidOperationException(
 					"PowerHeat.Install could not find StructureTemperatureComponents.Sim200ms(float). "
 					+ "The game build has moved and the rule would silently do nothing, so this "
 					+ "throws instead. Re-check the member against the current game assembly before shipping.");
 			}
-			harmony.Patch(sim200ms, null, new HarmonyMethod(
-				AccessTools.Method(typeof(PowerHeat), "Sim200msPostfix")));
 
 			installed = true;
 		}

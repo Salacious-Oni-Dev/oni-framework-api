@@ -256,6 +256,47 @@ namespace OniFramework
 			/// carry now holds for its next payment, kJ, cumulative. Already inside
 			/// <see cref="CellEnergyCarriedKJ"/>, the stock.</summary>
 			public double OnizCarriedKJ;
+			/// <summary>Field 45: the chemical energy the chemistry cell pass
+			/// (<c>kPhaseChemistry</c>) released into the grid, kJ, cumulative: what its payments
+			/// landed plus the m*c*T of every product born less every reactant removed. Negative
+			/// for an endothermic row. An inflow, in <see cref="ExtendedInflowKJ"/>. Zero unless
+			/// <see cref="HasChemBuckets"/>.</summary>
+			public double ChemReactionHeatKJ;
+			/// <summary>Field 46: the m*c*T precipitates carried out of the grid as
+			/// debris, kJ, cumulative. An outflow, subtracted in <see cref="ExtendedInflowKJ"/>; the
+			/// debris is the game's from there.</summary>
+			public double ChemPrecipitateKJ;
+			/// <summary>Field 47: the m*c*T that conduit contents gained or lost
+			/// inside the pipe store, kJ, cumulative: managed adds and sets (the ConduitFlow merges),
+			/// removals, clears, the pipe-wall exchange and the in-pipe mix. An inflow, in
+			/// <see cref="ExtendedInflowKJ"/>, so field 2's moves are charged. Zero unless
+			/// <see cref="HasConduitContentsBucket"/>.</summary>
+			public double ConduitContentsKJ;
+			/// <summary>Field 48: what a <c>ModifyBuildingEnergy</c> asked for and did
+			/// NOT land, kJ, cumulative -- <c>ApplyBuildingEnergy</c> clamps the result into the
+			/// message's bounds and refuses one outside 0..max. <see cref="BuildingEnergyMsgKJ"/> is
+			/// what landed. The pipe-wall exchange pays its buildings by this message and books its
+			/// contents side in full, so a clamped payment is heat the contents gave up and nothing
+			/// received. A diagnostic like <see cref="CellEnergyRefusedKJ"/>: in neither inflow sum.
+			/// Zero unless <see cref="HasBuildingEnergyRefusedBucket"/>.</summary>
+			public double BuildingEnergyRefusedKJ;
+			/// <summary>Field 49: minus the m*c*T of every cell
+			/// <c>ApplyDig</c> emptied, kJ, cumulative, signed negative. A dig takes the cell's
+			/// energy out of <see cref="GridKJ"/>; this bucket accounts for it. A flow, in <see cref="ExtendedInflowKJ"/>, and it
+			/// includes digs sent with <c>skipEvent</c> (door cells), which hand no ore to anyone.
+			/// Zero unless <see cref="HasR1Buckets"/>.</summary>
+			public double DugKJ;
+			/// <summary>Field 50: the m*c*T carried by emissions the sim refused
+			/// (<c>ApplyMassEmission</c>: the cell held another element that could not be displaced,
+			/// or was not a game cell), kJ, cumulative. The caller had already taken the mass from its
+			/// source. A diagnostic sub-account, in neither inflow sum. Zero unless
+			/// <see cref="HasR1Buckets"/>.</summary>
+			public double EmitRefusedKJ;
+			/// <summary>Field 51: the energy of the mass a blocked add destroyed
+			/// (<c>AddIntoBlockedCell</c>, gas and liquid): lost × (c_in×T_in + c_res×T_res), kJ,
+			/// cumulative. Already inside <see cref="CellModifiedKJ"/>, so in neither inflow sum.
+			/// Zero unless <see cref="HasR1Buckets"/>.</summary>
+			public double BlockedDestroyedKJ;
 
 			/// <summary>
 			/// How many fields the DLL actually published into this snapshot. Fields past this
@@ -303,6 +344,35 @@ namespace OniFramework
 				get { return PublishedFieldCount >= OnizFieldCount; }
 			}
 
+			/// <summary>Whether fields 45..46, the chemistry cell pass's, are real. False against a
+			/// SimDLL that publishes fewer than 47 fields.</summary>
+			public bool HasChemBuckets
+			{
+				get { return PublishedFieldCount >= ChemFieldCount; }
+			}
+
+			/// <summary>Whether field 47, <see cref="ConduitContentsKJ"/>, is real. False against a
+			/// SimDLL that publishes fewer than 48 fields.</summary>
+			public bool HasConduitContentsBucket
+			{
+				get { return PublishedFieldCount >= ConduitFieldCount; }
+			}
+
+			/// <summary>Whether field 48, <see cref="BuildingEnergyRefusedKJ"/>, is real. False
+			/// against a SimDLL that publishes fewer than 49 fields.</summary>
+			public bool HasBuildingEnergyRefusedBucket
+			{
+				get { return PublishedFieldCount >= BuildingRefusedFieldCount; }
+			}
+
+			/// <summary>Whether fields 49..51, <see cref="DugKJ"/>, <see cref="EmitRefusedKJ"/> and
+			/// <see cref="BlockedDestroyedKJ"/>, are real. False against a SimDLL that publishes
+			/// fewer than 52 fields.</summary>
+			public bool HasR1Buckets
+			{
+				get { return PublishedFieldCount >= R1FieldCount; }
+			}
+
 			/// <summary>The four reservoirs summed -- the quantity that must not move on its own.</summary>
 			public double TotalKJ
 			{
@@ -336,7 +406,9 @@ namespace OniFramework
 						+ ConsumedEnergyKJ + EmittedEnergyKJ + ComponentEmittedEnergyKJ
 						+ MoverKJ + WorldInitKJ + SublimatedEnergyKJ + PhaseChangeKJ
 						+ TransitionOreKJ + AbsorbedKJ + AtmosphereBoundaryKJ
-						- CellRadiatedKJ + DissolvedSurfaceKJ;
+						- CellRadiatedKJ + DissolvedSurfaceKJ
+						+ ChemReactionHeatKJ - ChemPrecipitateKJ + ConduitContentsKJ
+						+ DugKJ;
 				}
 			}
 
@@ -370,10 +442,6 @@ namespace OniFramework
 		// a raised one: the twenty buckets above have three callers already, and folding the
 		// planetary set into their gate would turn all of them off against any DLL that had not
 		// caught up -- the same reasoning that made FieldCount a minimum.
-		//
-		// Raised 38 -> 39 in the same commit as the bucket rather than given a third constant of
-		// its own, because nothing had shipped against the 38 form: 0.5 and 0.6 are four days
-		// apart and `HasPlanetaryBuckets` has no caller outside this repository.
 		internal const int PlanetaryFieldCount = 39;
 
 		// The surface-uptake bucket, its own gate for the same reason.
@@ -382,6 +450,14 @@ namespace OniFramework
 		// The rounding-carry stock, its own gate for the same reason.
 		internal const int CarryFieldCount = 41;
 		internal const int OnizFieldCount = 45;
+		// The chemistry pair, its own gate for the same reason.
+		internal const int ChemFieldCount = 47;
+		// The conduit-contents bucket, its own gate for the same reason.
+		internal const int ConduitFieldCount = 48;
+		// The building-energy refused bucket, its own gate for the same reason.
+		internal const int BuildingRefusedFieldCount = 49;
+		// The dig trio (dug energy + two loss sub-accounts), its own gate for the same reason.
+		internal const int R1FieldCount = 52;
 		private static bool unavailable;
 
 		/// <summary>
@@ -400,15 +476,15 @@ namespace OniFramework
 			}
 			// Sized to the WIDEST set this reader knows about, not to the older gate: a buffer
 			// that stopped at 36 would make the DLL's 38 unreadable however many it published.
-			double* fields = stackalloc double[OnizFieldCount];
-			for (int i = 0; i < OnizFieldCount; i++)
+			double* fields = stackalloc double[R1FieldCount];
+			for (int i = 0; i < R1FieldCount; i++)
 			{
 				fields[i] = 0.0;
 			}
 			int published;
 			try
 			{
-				published = SIM_DebugEnergyLedger(fields, OnizFieldCount);
+				published = SIM_DebugEnergyLedger(fields, R1FieldCount);
 			}
 			catch (EntryPointNotFoundException)
 			{
@@ -489,6 +565,25 @@ namespace OniFramework
 				snapshot.OnizUnlandedClampKJ = fields[42];
 				snapshot.OnizHandedKJ = fields[43];
 				snapshot.OnizCarriedKJ = fields[44];
+			}
+			if (published >= ChemFieldCount)
+			{
+				snapshot.ChemReactionHeatKJ = fields[45];
+				snapshot.ChemPrecipitateKJ = fields[46];
+			}
+			if (published >= ConduitFieldCount)
+			{
+				snapshot.ConduitContentsKJ = fields[47];
+			}
+			if (published >= BuildingRefusedFieldCount)
+			{
+				snapshot.BuildingEnergyRefusedKJ = fields[48];
+			}
+			if (published >= R1FieldCount)
+			{
+				snapshot.DugKJ = fields[49];
+				snapshot.EmitRefusedKJ = fields[50];
+				snapshot.BlockedDestroyedKJ = fields[51];
 			}
 			return true;
 		}

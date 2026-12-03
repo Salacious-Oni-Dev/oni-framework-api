@@ -96,6 +96,54 @@ namespace OniFramework
 			return true;
 		}
 
+		private static readonly List<System.Action> atSpawn = new List<System.Action>();
+
+		/// <summary>
+		/// <see cref="Register{T}(string, string[])"/> on every game load, from
+		/// <see cref="GameEvents.GameSpawned"/>. Call it once, from the mod's
+		/// <c>OnLoad</c>, instead of calling <see cref="Register{T}(string, string[])"/> from a
+		/// <c>Game.OnSpawn</c> postfix of the mod's own: before R2, the flagship mods carried one such
+		/// postfix per rig (sixteen <c>Game.OnSpawn</c> patches, eleven in Mod 6). Returns whether any
+		/// flag is on the command line, i.e. whether the rig will be armed; nothing is queued if not.
+		/// </summary>
+		public static bool RegisterAtSpawn<T>(string objectName, params string[] flags)
+			where T : Component
+		{
+			return RegisterAtSpawn<T>(objectName, null, flags);
+		}
+
+		/// <summary>As <see cref="RegisterAtSpawn{T}(string, string[])"/>, with
+		/// <see cref="Register{T}(string, Action{T}, string[])"/>'s configure hook.</summary>
+		public static bool RegisterAtSpawn<T>(string objectName, Action<T> configure, params string[] flags)
+			where T : Component
+		{
+			if (!AnyFlag(flags))
+			{
+				return false;
+			}
+			if (atSpawn.Count == 0)
+			{
+				GameEvents.GameSpawned += RunAtSpawn;
+			}
+			atSpawn.Add(() => Register<T>(objectName, configure, flags));
+			return true;
+		}
+
+		private static void RunAtSpawn()
+		{
+			foreach (System.Action register in atSpawn.ToArray())
+			{
+				try
+				{
+					register();
+				}
+				catch (Exception e)
+				{
+					FrameworkLog.Error("RigRegistry.RegisterAtSpawn: a rig could not be armed: " + e);
+				}
+			}
+		}
+
 		/// <summary>
 		/// The rigs this launch armed, by their first flag, in registration order. Empty when
 		/// none are.
@@ -112,7 +160,7 @@ namespace OniFramework
 
 		/// <summary>
 		/// The conventional prefix of a rig/scenario flag in this project: every one of them is
-		/// <c>--mod&lt;N&gt;-something</c>. Not invented here -- <c>Mod1RunRecorder</c> already
+		/// <c>--mod&lt;N&gt;-something</c>. <c>RunRecorder</c> also
 		/// decides whether a run "has a scenario in it at all" with exactly this test.
 		/// </summary>
 		public const string FlagPrefix = "--mod";

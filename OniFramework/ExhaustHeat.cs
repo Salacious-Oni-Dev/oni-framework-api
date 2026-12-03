@@ -132,10 +132,22 @@ namespace OniFramework
 					+ "every rate ever set would run forever.");
 			}
 
-			harmony.Patch(exhaust, new HarmonyMethod(
-				AccessTools.Method(typeof(ExhaustHeat), "ExhaustHeatPrefix")));
-			harmony.Patch(sim200ms, null, new HarmonyMethod(
-				AccessTools.Method(typeof(ExhaustHeat), "Sim200msPostfix")));
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(StructureTemperatureComponents), "ExhaustHeat",
+				new[] { typeof(Extents), typeof(float), typeof(float), typeof(float) }, PatchKind.Prefix,
+				typeof(ExhaustHeat), "ExhaustHeatPrefix"))
+			{
+				throw new InvalidOperationException(
+					"ExhaustHeat.Install could not patch StructureTemperatureComponents.ExhaustHeat "
+					+ "(see the patch table's MISSING line); vanilla's heat deletion would stay in place.");
+			}
+			if (!PatchTable.Declare(harmony.Id, typeof(StructureTemperatureComponents), "Sim200ms",
+				new[] { typeof(float) }, PatchKind.Postfix, typeof(ExhaustHeat), "Sim200msPostfix"))
+			{
+				throw new InvalidOperationException(
+					"ExhaustHeat.Install could not patch StructureTemperatureComponents.Sim200ms(float) "
+					+ "(see the patch table's MISSING line); every rate ever set would run forever.");
+			}
 
 			installed = true;
 		}

@@ -500,9 +500,9 @@ namespace OniFramework
 			installed = true;
 			flowNext = AccessTools.Method(typeof(NewGameFlow), "Next");
 			flowPrevious = AccessTools.Method(typeof(NewGameFlow), "Previous");
-			harmony.Patch(AccessTools.Method(typeof(NewGameFlow), "ActivateCurrentScreen"),
-				new HarmonyMethod(AccessTools.Method(typeof(WorldSelectScreenBuilder),
-					"ActivateCurrentScreenPrefix")));
+			// Declared in the patch table.
+			PatchTable.Declare(harmony.Id, typeof(NewGameFlow), "ActivateCurrentScreen", null,
+				PatchKind.Prefix, typeof(WorldSelectScreenBuilder), "ActivateCurrentScreenPrefix");
 		}
 
 		/// <summary>

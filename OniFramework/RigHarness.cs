@@ -56,6 +56,332 @@ namespace OniFramework
 	/// </summary>
 	public abstract class RigHarness : MonoBehaviour
 	{
+        // Opt-in rig pointer: one owner, patched only on first use. No per-frame discovery.
+        private static RigHarness pointerOwner;
+        private static Vector3 pointerPosition;
+        private static bool pointerPatched;
+        private string pointerShots;
+        private readonly Dictionary<string, Vector3> hoverHudBaseline = new Dictionary<string, Vector3>();
+        private bool hoverCellProven, hoverHighlightProven, hoverVisualizerProven;
+        private static readonly Dictionary<string, System.Reflection.FieldInfo> hoverFields =
+            new Dictionary<string, System.Reflection.FieldInfo>();
+
+        private static object HoverField(object obj, string name)
+        {
+            if (obj == null) return null;
+            string key = obj.GetType().FullName + "." + name;
+            if (!hoverFields.TryGetValue(key, out var field))
+            {
+                field = HarmonyLib.AccessTools.Field(obj.GetType(), name);
+                hoverFields.Add(key, field);
+            }
+            return field?.GetValue(obj);
+        }
+
+        protected void AcquireRigPointer()
+        {
+            if (!ReferenceEquals(pointerOwner, null))
+                throw new System.InvalidOperationException("Rig pointer already owned");
+            if (!pointerPatched)
+            {
+                new HarmonyLib.Harmony("OniFramework.RigPointer").Patch(
+                    HarmonyLib.AccessTools.Method(typeof(KInputManager), "GetMousePos"),
+                    prefix: new HarmonyLib.HarmonyMethod(typeof(RigHarness), nameof(RigMousePosition)));
+                pointerPatched = true;
+            }
+            pointerOwner = this;
+            pointerPosition = new Vector3(-1000f, -1000f, 0f);
+            // Unity's EventSystem (InterfaceTool.ShowHoverUI -> IsPointerOverGameObject) reads its
+            // input module's BaseInput, not KInputManager. Point every module on the current
+            // EventSystem at the rig pointer through the public inputOverride; real mouse buttons
+            // and scroll read as idle while the rig owns the pointer.
+            pointerModules.Clear();
+            var events = UnityEngine.EventSystems.EventSystem.current;
+            if (events != null)
+            {
+                pointerInput = gameObject.AddComponent<RigPointerInput>();
+                foreach (var module in events.GetComponents<UnityEngine.EventSystems.BaseInputModule>())
+                {
+                    pointerModules.Add(new KeyValuePair<UnityEngine.EventSystems.BaseInputModule,
+                        UnityEngine.EventSystems.BaseInput>(module, module.inputOverride));
+                    module.inputOverride = pointerInput;
+                }
+            }
+            Debug.Log($"NARRHOVER pointer=acquired eventModules={pointerModules.Count}");
+        }
+
+        private readonly List<KeyValuePair<UnityEngine.EventSystems.BaseInputModule, UnityEngine.EventSystems.BaseInput>>
+            pointerModules = new List<KeyValuePair<UnityEngine.EventSystems.BaseInputModule, UnityEngine.EventSystems.BaseInput>>();
+        private RigPointerInput pointerInput;
+
+        private sealed class RigPointerInput : UnityEngine.EventSystems.BaseInput
+        {
+            public override Vector2 mousePosition => pointerPosition;
+            public override Vector2 mouseScrollDelta => Vector2.zero;
+            public override bool GetMouseButton(int button) => false;
+            public override bool GetMouseButtonDown(int button) => false;
+            public override bool GetMouseButtonUp(int button) => false;
+        }
+
+        private static bool RigMousePosition(ref Vector3 __result)
+        {
+            if (ReferenceEquals(pointerOwner, null)) return true;
+            __result = pointerPosition;
+            return false;
+        }
+
+        protected void ReleaseRigPointer()
+        {
+            if (!ReferenceEquals(pointerOwner, this)) return;
+            pointerOwner = null;
+            foreach (var item in pointerModules)
+                if (item.Key != null && ReferenceEquals(item.Key.inputOverride, pointerInput))
+                    item.Key.inputOverride = item.Value;
+            pointerModules.Clear();
+            if (pointerInput != null) UnityEngine.Object.Destroy(pointerInput);
+            pointerInput = null;
+            Debug.Log("NARRHOVER pointer=released");
+        }
+
+        protected void MoveRigPointer(Vector3 screenPosition)
+        {
+            if (!ReferenceEquals(pointerOwner, this))
+                throw new System.InvalidOperationException("Rig pointer is not owned");
+            pointerPosition = screenPosition;
+        }
+
+        protected void ObserveRigPhase(string phase, string check, bool pass, string observed)
+        {
+            Debug.Log($"NARRHOVER phase={phase} check={check} {(pass ? "PASS" : "FAIL")} observed={observed}");
+            Check(pass, $"narrhover {phase} {check}: {observed}");
+        }
+
+        protected IEnumerator CaptureRigScreenshot(string phase, string filename)
+        {
+            yield return new WaitForEndOfFrame();
+            Texture2D image = null;
+            try
+            {
+                if (pointerShots == null)
+                {
+                    pointerShots = System.IO.Path.Combine(System.IO.Directory.GetParent(Application.dataPath).FullName,
+                        "DevData", "narrhover-" + System.Guid.NewGuid().ToString("N"));
+                    System.IO.Directory.CreateDirectory(pointerShots);
+                }
+                image = ScreenCapture.CaptureScreenshotAsTexture();
+                string path = System.IO.Path.Combine(pointerShots, filename);
+                System.IO.File.WriteAllBytes(path, image.EncodeToPNG());
+                Debug.Log("NARRHOVER shot=" + path);
+            }
+            catch (System.Exception e)
+            {
+                ObserveRigPhase(phase, "screenshot", false, e.GetType().Name + ":" + e.Message);
+            }
+            finally { if (image != null) UnityEngine.Object.Destroy(image); }
+        }
+
+        // Reproject on every frame, including after a camera move; let vanilla process the hover.
+        protected IEnumerator SettleRigHover(Vector3 worldPosition)
+        {
+            MoveRigPointer(new Vector3(-1000f, -1000f, 0f));
+            for (int i = 0; i < 3; i++) yield return new WaitForEndOfFrame();
+            for (int i = 0; i < 8; i++)
+            {
+                MoveRigPointer(CameraController.Instance.baseCamera.WorldToScreenPoint(worldPosition));
+                yield return new WaitForEndOfFrame();
+            }
+        }
+
+        protected IEnumerator ObserveNarratorHover(string phase, bool held, int cell,
+            KSelectable building, string screenshot)
+        {
+            Debug.Log($"NARRHOVER phase={phase} check=VCcam not covered (default tool only)");
+            Debug.Log($"NARRHOVER phase={phase} check=non-default-tool-visualizers not covered (default tool only)");
+            ObserveRigPhase(phase, "default-tool", PlayerController.Instance != null &&
+                PlayerController.Instance.IsUsingDefaultTool(), "usingDefault=" +
+                (PlayerController.Instance != null && PlayerController.Instance.IsUsingDefaultTool()));
+            ObserveRigPhase(phase, "populated-cell", Grid.IsValidCell(cell) && Grid.Mass[cell] > 0f,
+                "cell=" + cell + " mass=" + (Grid.IsValidCell(cell) ? Grid.Mass[cell] : 0f));
+            yield return SettleRigHover(Grid.CellToPos(cell) + new Vector3(0.5f, 0.5f, 0f));
+            LogShowHoverUiTerms(phase);
+            var drawer = HoverTextScreen.Instance != null ? HoverTextScreen.Instance.drawer : null;
+            foreach (string name in new[] { "shadowBars", "textWidgets", "iconWidgets", "selectBorders" })
+            {
+                var pool = HoverField(drawer, name);
+                var root = HoverField(pool, "root") as RectTransform;
+                var group = root != null ? root.GetComponent<CanvasGroup>() : null;
+                bool visible = group != null && group.alpha > 0f && root.gameObject.activeInHierarchy;
+                ObserveRigPhase(phase, "drawer-" + name, group != null && (held ? group.alpha == 0f : visible),
+                    root == null ? "missing" : $"alpha={group?.alpha} activeSelf={root.gameObject.activeSelf} activeInHierarchy={root.gameObject.activeInHierarchy}");
+                // Diagnostic only at the gas cell: a mod may legitimately hide vanilla's card
+                // there (an empty BeginDrawing/EndDrawing pair). The content check proper runs
+                // below with the pointer on the building, the same frame as the screenshot.
+                if (name == "textWidgets")
+                    Debug.Log($"NARRHOVER phase={phase} diag=hover-content-cell {HoverContent(drawer).Item2}");
+            }
+            var cells = UnityEngine.Object.FindObjectsByType<CellSelectionObject>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            bool anySprite = false, allHidden = cells.Length > 0, matchedCell = false;
+            foreach (var selection in cells)
+            {
+                var sprite = selection.SelectedDisplaySprite;
+                bool atCell = HoverField(selection, "mouseCell") is int mouseCell && mouseCell == cell &&
+                    SelectTool.Instance != null && SelectTool.Instance.hover ==
+                        (HoverField(selection, "mSelectable") as KSelectable);
+                matchedCell |= atCell;
+                anySprite |= atCell && sprite != null && sprite.activeSelf && sprite.activeInHierarchy;
+                allHidden &= sprite != null && !sprite.activeSelf;
+            }
+            ObserveRigPhase(phase, "cell-target", matchedCell, "expected=" + cell + " matched=" + matchedCell);
+            if (phase == "control") hoverCellProven = anySprite;
+            ObserveRigPhase(phase, "cell-sprite", hoverCellProven && (held ? allHidden : anySprite),
+                $"objects={cells.Length} visible={anySprite} allHidden={allHidden}");
+            var tool = SelectTool.Instance;
+            var visual = tool != null ? tool.visualizer : null;
+            // Some default tools have no separate visualizer; do not turn absence into proof.
+            if (visual == null)
+                Debug.Log($"NARRHOVER phase={phase} check=default-tool-visualizer not covered observed=absent");
+            else
+            {
+                if (phase == "control") hoverVisualizerProven = visual.activeSelf && visual.activeInHierarchy;
+                ObserveRigPhase(phase, "default-tool-visualizer", hoverVisualizerProven &&
+                    (held ? !visual.activeSelf : visual.activeSelf && visual.activeInHierarchy),
+                    $"baselineVisible={hoverVisualizerProven} activeSelf={visual.activeSelf} activeInHierarchy={visual.activeInHierarchy}");
+            }
+            var manager = GameScreenManager.Instance;
+            ObserveRigPhase(phase, "hud-present", manager != null, "manager=" + (manager != null));
+            if (manager != null)
+            {
+                ObserveHoverHud(phase, held, "hover", manager.ssHoverTextCanvas);
+                ObserveHoverHud(phase, held, "camera", manager.ssCameraCanvas);
+                ObserveHoverHud(phase, held, "overlay", manager.ssOverlayCanvas);
+                ObserveHoverHud(phase, held, "world", manager.worldSpaceCanvas);
+                ObserveHoverHud(phase, held, "screenshot", manager.screenshotModeCanvas);
+            }
+            // The gas cell proves the cell sprite; the building proves the animation tint.
+            if (building != null) yield return SettleRigHover(
+                Grid.CellToPos(Grid.PosToCell(building.transform.position)) + new Vector3(0.5f, 0.5f, 0f));
+            var anim = building != null ? building.GetComponent<KBatchedAnimController>() : null;
+            // HighlightColour is a Color32 (Klei's KAnimControllerBase): compare in bytes, since
+            // hoverColor 0.25 stores as 64/255 and never equals the float colour exactly.
+            if (phase == "control") hoverHighlightProven = anim != null && tool != null &&
+                tool.hover == building && SameColour32(anim.HighlightColour, KSelectable.hoverColor);
+            ObserveRigPhase(phase, "highlight", hoverHighlightProven && anim != null && tool != null && tool.hover == building &&
+                SameColour32(anim.HighlightColour, held ? Color.clear : KSelectable.hoverColor),
+                $"targetHovered={tool != null && tool.hover == building} colour={(anim != null ? anim.HighlightColour.ToString() : "missing")}");
+            // Populated card content, read with the pointer on the building (the frame the
+            // screenshot shows). No building means no proof: FAIL, never skip.
+            if (!held)
+            {
+                var content = building != null ? HoverContent(drawer) : (false, "building=missing");
+                ObserveRigPhase(phase, "hover-content", content.Item1, content.Item2);
+            }
+            yield return CaptureRigScreenshot(phase, screenshot);
+        }
+
+        // Drawn text widgets this frame (Pool.DrawnCount in Klei's HoverTextDrawer, reset only in
+        // BeginDrawing :98-100) plus at least one active, non-empty LocText under the pool root.
+        private static (bool, string) HoverContent(HoverTextDrawer drawer)
+        {
+            var pool = HoverField(drawer, "textWidgets");
+            var root = HoverField(pool, "root") as RectTransform;
+            var count = pool == null ? null : HoverDrawnCount(pool);
+            bool content = false;
+            if (root != null)
+                foreach (var text in root.GetComponentsInChildren<LocText>(true))
+                    if (text.gameObject.activeSelf && !string.IsNullOrWhiteSpace(text.text)) content = true;
+            return (count.HasValue && count.Value > 0 && content, $"drawn={count} nonempty={content}");
+        }
+
+        private static bool SameColour32(Color32 a, Color b)
+        {
+            Color32 c = b;
+            return a.r == c.r && a.g == c.g && a.b == c.b && a.a == c.a;
+        }
+
+        // Diagnostic only (no PASS/FAIL): each term of vanilla InterfaceTool.ShowHoverUI
+        // (Klei's InterfaceTool), which HoverTextScreen.Update feeds to drawer.SetEnabled.
+        private static void LogShowHoverUiTerms(string phase)
+        {
+            var tool = PlayerController.Instance != null ? PlayerController.Instance.ActiveTool : null;
+            bool menuNull = ManagementMenu.Instance == null;
+            bool fullscreen = !menuNull && ManagementMenu.Instance.IsFullscreenUIActive();
+            Vector3 pos = Camera.main.ScreenToWorldPoint(KInputManager.GetMousePos());
+            bool inWorld = ClusterManager.Instance != null && ClusterManager.Instance.IsPositionInActiveWorld(pos) &&
+                pos.x >= 0f && pos.x <= Grid.WidthInMeters && pos.y >= 0f && pos.y <= Grid.HeightInMeters;
+            var events = UnityEngine.EventSystems.EventSystem.current;
+            bool overUi = events != null && events.IsPointerOverGameObject();
+            Debug.Log($"NARRHOVER phase={phase} diag=ShowHoverUI result={(tool != null && tool.ShowHoverUI())} " +
+                $"tool={tool?.GetType().Name} menuNull={menuNull} fullscreen={fullscreen} overlay={OverlayScreen.Instance != null} " +
+                $"inActiveWorld={inWorld} eventSystem={events != null} overUI={overUi} " +
+                $"module={events?.currentInputModule?.GetType().Name} override={events?.currentInputModule?.inputOverride?.GetType().Name}");
+        }
+
+        private static readonly Dictionary<System.Type, System.Reflection.PropertyInfo> hoverCounts =
+            new Dictionary<System.Type, System.Reflection.PropertyInfo>();
+        private static int? HoverDrawnCount(object pool)
+        {
+            var type = pool.GetType();
+            if (!hoverCounts.TryGetValue(type, out var property))
+            {
+                property = HarmonyLib.AccessTools.Property(type, "DrawnCount");
+                hoverCounts.Add(type, property);
+            }
+            return property == null ? (int?)null : (int)property.GetValue(pool, null);
+        }
+
+        private void ObserveHoverHud(string phase, bool held, string name, GameObject obj)
+        {
+            var group = obj != null ? obj.GetComponent<CanvasGroup>() : null;
+            if (phase == "control" && group != null)
+                hoverHudBaseline[name] = new Vector3(group.alpha, obj.activeSelf ? 1f : 0f,
+                    obj.activeInHierarchy ? 1f : 0f);
+            bool baseline = hoverHudBaseline.TryGetValue(name, out Vector3 prior);
+            string observed = obj == null ? "missing" :
+                $"alpha={group?.alpha} baseline={prior.x} activeSelf={obj.activeSelf} activeInHierarchy={obj.activeInHierarchy}";
+            if (held && baseline && (prior.x <= 0f || prior.z == 0f))
+            {
+                Debug.Log($"NARRHOVER phase={phase} check=hud-{name} not covered observed=baseline-invisible {observed}");
+                // Still assert the requested held alpha, without claiming suppression coverage.
+                ObserveRigPhase(phase, "hud-alpha-" + name, group != null && group.alpha == 0f, observed);
+                return;
+            }
+            ObserveRigPhase(phase, "hud-" + name, group != null && baseline &&
+                (held ? group.alpha == 0f : group.alpha == prior.x &&
+                    obj.activeSelf == (prior.y == 1f) && obj.activeInHierarchy == (prior.z == 1f)), observed);
+        }
+
+        /// <summary>True for a rig that calls AcquireRigPointer: its Run() is then driven by
+        /// RunWithPointerCleanup so an exception still releases the pointer. Every other rig keeps
+        /// Unity's own nested-coroutine scheduling unchanged.</summary>
+        protected virtual bool UsesRigPointer => false;
+
+        // Flatten nested rig iterators so exceptions in phase/capture helpers also release ownership.
+        private IEnumerator RunWithPointerCleanup()
+        {
+            var stack = new Stack<IEnumerator>();
+            stack.Push(Run());
+            try
+            {
+                while (stack.Count > 0)
+                {
+                    var current = stack.Peek();
+                    if (!current.MoveNext())
+                    {
+                        stack.Pop();
+                        (current as System.IDisposable)?.Dispose();
+                        continue;
+                    }
+                    if (current.Current is IEnumerator nested) stack.Push(nested);
+                    else yield return current.Current;
+                }
+            }
+            finally
+            {
+                ReleaseRigPointer();
+                while (stack.Count > 0) (stack.Pop() as System.IDisposable)?.Dispose();
+            }
+        }
+
 		// ------------------------------------------------------------------ what a rig supplies
 
 		/// <summary>Owning mod, e.g. <c>Mod1ThermoFluid</c>. Only ever used to build the prefix.</summary>
@@ -1052,6 +1378,7 @@ namespace OniFramework
 		/// </summary>
 		private void ReportIfQuitFirst()
 		{
+            ReleaseRigPointer();
 			Application.quitting -= ReportIfQuitFirst;
 			// A harness destroyed without quitting leaves nothing to report for; Unity's
 			// overloaded == says so after Destroy even though the managed object lives on.
@@ -1073,6 +1400,7 @@ namespace OniFramework
 
 		private void OnDestroy()
 		{
+            ReleaseRigPointer();
 			Application.quitting -= ReportIfQuitFirst;
 		}
 
@@ -1207,7 +1535,7 @@ namespace OniFramework
 
 			// A yield break inside Run() lands here, which is why Report() is outside it: a rig
 			// that bails on a precondition still has to say so.
-			yield return Run();
+			yield return UsesRigPointer ? RunWithPointerCleanup() : Run();
 			// The rig's own body is over -- set BEFORE anything below can throw, because its only
 			// consumer is the quit path, and a quit that lands during the warnings below is still
 			// a quit that arrived after a complete run. See Report()'s interrupted-run branch.

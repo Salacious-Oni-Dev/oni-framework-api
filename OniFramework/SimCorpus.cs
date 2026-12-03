@@ -145,8 +145,9 @@ namespace OniFramework
 				return;
 			}
 
-			MethodInfo target = AccessTools.Method(typeof(Game), "SimEveryTick");
-			if (target == null)
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(Game), "SimEveryTick", null,
+				PatchKind.Prefix, typeof(SimCorpus), "PinTimestepPrefix"))
 			{
 				// Loud rather than silent: without this patch the rig still runs and still
 				// produces a corpus, and the corpus is still WRONG in a way that only shows up
@@ -156,9 +157,6 @@ namespace OniFramework
 					+ "publish its output.");
 				return;
 			}
-
-			harmony.Patch(target, new HarmonyMethod(
-				AccessTools.Method(typeof(SimCorpus), "PinTimestepPrefix")));
 			FrameworkLog.Info("SimCorpus: sim timestep pinned to 1/60 s per frame for this run.");
 
 			BlockKeyboardInput(harmony);
@@ -213,17 +211,14 @@ namespace OniFramework
 			allowedMods.Add("OniFramework");
 			allowedMods.Add(owningModId);
 
-			MethodInfo gate = AccessTools.Method(typeof(KMod.Mod), "IsEnabledForActiveDlc");
-			if (gate == null)
+			if (!PatchTable.Declare(harmony.Id, typeof(KMod.Mod), "IsEnabledForActiveDlc", null,
+				PatchKind.Postfix, typeof(SimCorpus), "ModGatePostfix"))
 			{
 				FrameworkLog.Warn("SimCorpus: KMod.Mod.IsEnabledForActiveDlc not found, so other "
 					+ "mods are NOT suppressed. The element-table assertion in Begin still guards "
 					+ "the corpus.");
 				return;
 			}
-
-			harmony.Patch(gate, null,
-				new HarmonyMethod(AccessTools.Method(typeof(SimCorpus), "ModGatePostfix")));
 			FrameworkLog.Info("SimCorpus: mod loading hijacked -- only "
 				+ string.Join(" and ", allowedMods.ToArray()) + " stay enabled for this run, and "
 				+ "registered elements are withheld from the game's table.");
@@ -271,13 +266,17 @@ namespace OniFramework
 		/// </summary>
 		private static void BlockKeyboardInput(Harmony harmony)
 		{
-			MethodInfo update = AccessTools.Method(typeof(KInputManager), "Update");
-			MethodInfo dispatch = AccessTools.Method(typeof(KInputManager), "Dispatch");
-			HarmonyMethod skip = new HarmonyMethod(AccessTools.Method(typeof(SimCorpus), "SkipPrefix"));
-
 			int patched = 0;
-			if (update != null) { harmony.Patch(update, skip); patched++; }
-			if (dispatch != null) { harmony.Patch(dispatch, skip); patched++; }
+			if (PatchTable.Declare(harmony.Id, typeof(KInputManager), "Update", null,
+				PatchKind.Prefix, typeof(SimCorpus), "SkipPrefix"))
+			{
+				patched++;
+			}
+			if (PatchTable.Declare(harmony.Id, typeof(KInputManager), "Dispatch", null,
+				PatchKind.Prefix, typeof(SimCorpus), "SkipPrefix"))
+			{
+				patched++;
+			}
 
 			if (patched == 2)
 			{

@@ -233,16 +233,15 @@ namespace OniFramework
 				return;
 			}
 			enforcerInstalled = true;
-			MethodInfo register = AccessTools.Method(typeof(BuildingConfigManager), "RegisterBuilding",
-				new[] { typeof(IBuildingConfig) });
-			if (register == null)
+			// Declared in the patch table under
+			// EnforcerHarmonyId, which stays the owner (the enforcer skips its own patches by it).
+			if (!PatchTable.Declare(EnforcerHarmonyId, typeof(BuildingConfigManager), "RegisterBuilding",
+				new[] { typeof(IBuildingConfig) }, PatchKind.Prefix, typeof(BuildingClaims), nameof(RegisterBuildingPrefix),
+				PatchFlags.Enforcer))
 			{
-				FrameworkLog.Error("BuildingClaims: BuildingConfigManager.RegisterBuilding(IBuildingConfig) not found;"
+				FrameworkLog.Error("BuildingClaims: BuildingConfigManager.RegisterBuilding(IBuildingConfig) could not be patched;"
 					+ " claims are recorded but not enforced");
-				return;
 			}
-			new Harmony(EnforcerHarmonyId).Patch(register,
-				new HarmonyMethod(AccessTools.Method(typeof(BuildingClaims), nameof(RegisterBuildingPrefix))));
 		}
 
 		private static void RegisterBuildingPrefix(IBuildingConfig config)

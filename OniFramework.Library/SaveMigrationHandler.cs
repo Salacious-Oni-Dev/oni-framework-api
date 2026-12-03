@@ -95,18 +95,16 @@ namespace OniFramework
 
 			try
 			{
-				MethodInfo target = AccessTools.Method(typeof(LoadScreen), "ShowMigrationIfNecessary",
-					new Type[] { typeof(bool) });
-				if (target == null)
+				// Declared in the patch table.
+				if (!PatchTable.Declare(harmony.Id, typeof(LoadScreen), "ShowMigrationIfNecessary",
+					new Type[] { typeof(bool) }, PatchKind.Prefix, typeof(SaveMigrationHandler), "Suppress",
+					PatchFlags.IlSensitive))
 				{
 					Debug.LogWarning("[OniFramework] SaveMigrationHandler: "
 						+ "LoadScreen.ShowMigrationIfNecessary not found; the migration dialog is "
 						+ "left to vanilla");
 					return;
 				}
-
-				harmony.Patch(target,
-					new HarmonyMethod(AccessTools.Method(typeof(SaveMigrationHandler), "Suppress")));
 				installed = true;
 				Debug.Log("[OniFramework] SaveMigrationHandler installed (development install); "
 					+ "the save-migration prompt will be handled here instead of shown.");

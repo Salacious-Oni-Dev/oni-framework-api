@@ -677,6 +677,21 @@ namespace OniFramework
 			return Resolve(bodyTemperatureK, 0f, generator, output, stored: true);
 		}
 
+		/// <summary>
+		/// The output temperature for one output of either kind, replacing the single
+		/// <c>Mathf.Max(root_pe.Temperature, output.minTemperature)</c> that build 764025 computes
+		/// at the top of <c>EnergyGenerator.Emit</c> for the stored and the emitted paths alike.
+		///
+		/// The floor is vanilla's own on both paths: from that build vanilla floors a stored
+		/// output too, and this rule follows the build it runs on. <c>output.store</c> decides
+		/// only which ledger the result is counted in.
+		/// </summary>
+		internal static float AnyPathTemperature(float bodyTemperatureK, float floorK,
+			EnergyGenerator generator, EnergyGenerator.OutputItem output)
+		{
+			return Resolve(bodyTemperatureK, floorK, generator, output, stored: output.store);
+		}
+
 		private static float Resolve(float bodyTemperatureK, float floorK,
 			EnergyGenerator generator, EnergyGenerator.OutputItem output, bool stored)
 		{
@@ -866,11 +881,17 @@ namespace OniFramework
 					+ "the current game assembly before shipping.");
 			}
 
-			harmony.Patch(energySim,
-				new HarmonyMethod(AccessTools.Method(typeof(GeneratorEnthalpy),
-					"EnergySim200msPrefix")));
-			harmony.Patch(emit, null, null,
-				new HarmonyMethod(AccessTools.Method(typeof(GeneratorEnthalpy), "EmitTranspiler")));
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(EnergyGenerator), "EnergySim200ms", null,
+					PatchKind.Prefix, typeof(GeneratorEnthalpy), "EnergySim200msPrefix")
+				|| !PatchTable.Declare(harmony.Id, typeof(EnergyGenerator), "Emit", null,
+					PatchKind.Transpiler, typeof(GeneratorEnthalpy), "EmitTranspiler"))
+			{
+				throw new InvalidOperationException(
+					"GeneratorEnthalpy.Install could not patch EnergyGenerator.EnergySim200ms() or "
+					+ "EnergyGenerator.Emit() (see the patch table's MISSING line); the rule would "
+					+ "silently do nothing.");
+			}
 
 			// WarnIfStockBugFixPresent is NOT called here -- see that method's own doc comment.
 			// This runs at the calling mod's OnLoad, which is patch-order-sequenced by
@@ -967,6 +988,11 @@ namespace OniFramework
 		/// The fourth <c>get_Temperature</c> is identified by what follows it rather than by
 		/// its index, so a reordering of the branches cannot silently convert a stored output
 		/// into an emitted one. Verified against build 744825.
+		///
+		/// Build 764025 rewrote <c>Emit</c>: one <c>Mathf.Max(root_pe.Temperature,
+		/// output.minTemperature)</c> at the top feeds the stored and the emitted paths alike.
+		/// That shape (no stored read, one <c>Mathf.Max</c>) gets
+		/// <see cref="AnyPathTemperature"/> at the one site instead.
 		/// </summary>
 		public static IEnumerable<CodeInstruction> EmitTranspiler(
 			IEnumerable<CodeInstruction> instructions)
@@ -981,11 +1007,13 @@ namespace OniFramework
 				typeof(GeneratorEnthalpy), "OutputTemperature");
 			MethodInfo stored = AccessTools.Method(
 				typeof(GeneratorEnthalpy), "StoredTemperature");
+			MethodInfo unified = AccessTools.Method(
+				typeof(GeneratorEnthalpy), "AnyPathTemperature");
 			FieldInfo minTemperature = AccessTools.Field(
 				typeof(EnergyGenerator.OutputItem), "minTemperature");
 
 			if (getTemperature == null || mathfMax == null || emitted == null || stored == null
-				|| minTemperature == null)
+				|| unified == null || minTemperature == null)
 			{
 				throw new InvalidOperationException(
 					"GeneratorEnthalpy could not resolve PrimaryElement.Temperature, "
@@ -1029,6 +1057,21 @@ namespace OniFramework
 				}
 
 				output.Add(code[i]);
+			}
+
+			if (storedReplaced == 0 && emittedReplaced == 1)
+			{
+				// Build 764025 shape: one Mathf.Max at the top of Emit feeds every path, stored
+				// and emitted. The one call site cannot know which path it serves, so it calls
+				// the reader that asks the output.
+				for (int i = 0; i < output.Count; i++)
+				{
+					if (output[i].Calls(emitted))
+					{
+						output[i].operand = unified;
+					}
+				}
+				return output;
 			}
 
 			if (storedReplaced != 3 || emittedReplaced != 1)

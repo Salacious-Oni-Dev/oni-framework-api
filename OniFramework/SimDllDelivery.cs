@@ -315,8 +315,9 @@ namespace OniFramework
 			if (hooked)
 				return;
 			hooked = true;
-			harmony.Patch(AccessTools.Method(typeof(Manager), nameof(Manager.Report)),
-				postfix: new HarmonyMethod(typeof(SimDllDelivery), nameof(AfterReport)));
+			// Declared in the patch table.
+			PatchTable.Declare(harmony.Id, typeof(Manager), nameof(Manager.Report), null,
+				PatchKind.Postfix, typeof(SimDllDelivery), nameof(AfterReport));
 		}
 
 		private static void AfterReport(GameObject parent)

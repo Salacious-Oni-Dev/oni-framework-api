@@ -98,9 +98,10 @@ namespace OniFramework
 				return;
 			}
 
-			MethodInfo allocate = AccessTools.Method(typeof(global::Sim), "AllocateCells",
-				new Type[] { typeof(int), typeof(int), typeof(bool) });
-			if (allocate == null)
+			// Both targets are checked before either is patched, so a build missing one leaves
+			// neither patched and a later Install can still try again.
+			if (AccessTools.Method(typeof(global::Sim), "AllocateCells",
+				new Type[] { typeof(int), typeof(int), typeof(bool) }) == null)
 			{
 				throw new InvalidOperationException(
 					"SimExtRegistrar.Install could not find Sim.AllocateCells(int, int, bool). The "
@@ -112,9 +113,7 @@ namespace OniFramework
 			// The canvas route. Not an alternative spelling of the call above -- it is a
 			// different message that allocates and seeds in one go -- so a build that has one and
 			// not the other is a build where half the worlds register nothing.
-			MethodInfo initFromCells = AccessTools.Method(typeof(SimMessages),
-				"SimDataInitializeFromCells");
-			if (initFromCells == null)
+			if (AccessTools.Method(typeof(SimMessages), "SimDataInitializeFromCells") == null)
 			{
 				throw new InvalidOperationException(
 					"SimExtRegistrar.Install could not find SimMessages.SimDataInitializeFromCells. "
@@ -125,10 +124,18 @@ namespace OniFramework
 			// PREFIXES, not postfixes: the allocation is what closes registration, so a postfix
 			// would run one instruction too late and every registration would come back refused
 			// with kExtRegisterClosed.
-			HarmonyMethod prefix = new HarmonyMethod(
-				AccessTools.Method(typeof(SimExtRegistrar), "AllocateCellsPrefix"));
-			harmony.Patch(allocate, prefix);
-			harmony.Patch(initFromCells, prefix);
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(global::Sim), "AllocateCells",
+					new Type[] { typeof(int), typeof(int), typeof(bool) },
+					PatchKind.Prefix, typeof(SimExtRegistrar), "AllocateCellsPrefix")
+				|| !PatchTable.Declare(harmony.Id, typeof(SimMessages), "SimDataInitializeFromCells", null,
+					PatchKind.Prefix, typeof(SimExtRegistrar), "AllocateCellsPrefix"))
+			{
+				throw new InvalidOperationException(
+					"SimExtRegistrar.Install could not patch Sim.AllocateCells and "
+					+ "SimMessages.SimDataInitializeFromCells (see the patch table's MISSING line); "
+					+ "registrations would silently be dropped, so this throws instead.");
+			}
 
 			installed = true;
 		}

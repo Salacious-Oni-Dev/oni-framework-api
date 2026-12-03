@@ -28,18 +28,32 @@ the replacement simulation library needs `OniFramework` together with `OniFramew
 it is built on; a mod that does not needs only `OniFramework.Library` 1.3 or later, and runs on the
 game's own `SimDLL.dll`.
 
-**Status: alpha.** Interfaces can still change between releases.
+**Status: beta.** Interfaces can still change between releases.
 
-## Alpha 2 (current release)
+## Beta 1 (current release)
 
-Alpha 2 (`0.1.0-alpha.2`, API level 0.2) splits the framework into two mods, `OniFramework.Library`
-and `OniFramework`, and adds combustion and gas fires, particulate, several diseases per cell and
-odour, liquid depth pressure, custom room types, building claims and more. Every Alpha 1 surface is
-unchanged, so a mod built against Alpha 1 runs unrebuilt.
+Beta 1 (`0.1.0-beta.1`, API level 0.3, library version 1.4) targets U60, build 764025, Spaced
+Out. It adds chemistry, planetary environments and a moving sun, planetary logistics, duplicant
+needs, the codex for mods, the Project Navigator window and kanim2 to the framework. It adds the
+kanim2 format, a declared patch table, shared game and building events, the prompt gate, overlay
+and side-screen registries, barren worlds, landed rockets, rocket interiors and the building
+studio's runtime to the library.
+
+Nothing public is removed. Two public constants change value: `DissolvedCargo.MaxPayloads` (8 to
+16) and `PhaseVessel.PhaseChangeRatePerSecond` (0.1 to 0.2). A constant is compiled into the mod
+that reads it, so rebuild a mod against this release to get the new values. The
+[changelog](CHANGELOG.md) has the details.
 
 [Changelog](CHANGELOG.md) ·
-[Release notes](https://github.com/Salacious-Oni-Dev/oni-framework-api/releases/tag/v0.1.0-alpha.2) ·
-[What is in Alpha 2, and its known limitations](https://github.com/Salacious-Oni-Dev/oni-sdk-docs/blob/main/NEXT-ALPHA.md#alpha-2)
+[Release notes](https://github.com/Salacious-Oni-Dev/oni-framework-api/releases/tag/v0.1.0-beta.1) ·
+[What comes next](https://github.com/Salacious-Oni-Dev/oni-sdk-docs/blob/main/NEXT-ALPHA.md)
+
+## Alpha 2
+
+Alpha 2 (`0.1.0-alpha.2`) is an earlier SDK release. See the changelog for repository history.
+
+[Changelog](CHANGELOG.md) ·
+[Release notes](https://github.com/Salacious-Oni-Dev/oni-framework-api/releases/tag/v0.1.0-alpha.2)
 
 ## What it provides
 
@@ -62,7 +76,7 @@ helpers in `GasMixtureFacade` throw, because no substitute value would be correc
 | fire and smoke | [`Combustion`](OniFramework/Combustion.cs), [`Ignition`](OniFramework/Ignition.cs), [`Fires`](OniFramework/Fires.cs), [`FireVisuals`](OniFramework/FireVisuals.cs), [`FireLook`](OniFramework/FireLights.cs), [`FireLights`](OniFramework/FireLights.cs), [`Particulate`](OniFramework/Particulate.cs), [`SmokeHaze`](OniFramework/SmokeHaze.cs), [`ShaderBundles`](OniFramework.Library/ShaderBundles.cs) *(library)* |
 | germs and odour | [`MultiDisease`](OniFramework/MultiDisease.cs), [`Odour`](OniFramework/Odour.cs) |
 | rooms | [`CustomRoomTypes`](OniFramework/CustomRoomTypes.cs), [`AtmosphereConstraints`](OniFramework/AtmosphereConstraints.cs) |
-| buildings and other mods | [`BuildingClaims`](OniFramework.Library/BuildingClaims.cs) *(library)*, [`DataDevices`](OniFramework.Library/DataDevices.cs) *(library)*, [`EmptierSpawnNudge`](OniFramework.Library/EmptierSpawnNudge.cs) *(library)* |
+| buildings and other mods | [`BuildingClaims`](OniFramework.Library/BuildingClaims.cs) *(library)*, [`DataDevices`](OniFramework.Library/DataDevices.cs) *(library)*, [`EmptierSpawnNudge`](OniFramework.Library/EmptierSpawnNudge.cs) *(library)*, [`BuildingSettings`](OniFramework.Library/BuildingSettings.cs) *(library)*, [`PrefabAliases`](OniFramework.Library/PrefabAliases.cs) *(library)*, [`IHeldMixture`](OniFramework.Library/HeldMixture.cs) *(library)* |
 | extension registries | [`SimExtCellProperties`](OniFramework/SimExtCellProperties.cs), [`SimExtElementAttributes`](OniFramework/SimExtElementAttributes.cs), [`SimExtEventStreams`](OniFramework/SimExtEventStreams.cs), [`SimFields`](OniFramework/SimFields.cs), [`SimExtRegistrar`](OniFramework/SimExtRegistrar.cs), [`SimExtFrame`](OniFramework/SimExtFrame.cs) |
 | the simulation's own tables | [`SimExtPhases`](OniFramework/SimExtPhases.cs), [`SimExtMessages`](OniFramework/SimExtMessages.cs), [`SimRaycast`](OniFramework/SimRaycast.cs), [`SimProfile`](OniFramework/SimProfile.cs), [`EnergyLedgerFacade`](OniFramework/EnergyLedgerFacade.cs) |
 | simulation tunables | [`SimTunables`](OniFramework/SimTunables.cs), [`SimTunable`](OniFramework.Library/SimTunable.cs) *(library)* (and `sim-tunables.json` in the framework's folder) |
@@ -70,8 +84,21 @@ helpers in `GasMixtureFacade` throw, because no substitute value would be correc
 | building colour | [`BuildingPaint`](OniFramework.Library/BuildingPaint.cs) *(library)*, [`BuildingPaintAll`](OniFramework.Library/BuildingPaintAll.cs) *(library)*, [`PaintableBuilding`](OniFramework.Library/PaintableBuilding.cs) *(library)*, [`BuildingPaintSideScreen`](OniFramework.Library/BuildingPaintSideScreen.cs) *(library)* |
 | new-game screens *(library)* | [`Playstyle`, `PlaystyleRegistry`](OniFramework.Library/Playstyle.cs), [`WorldSelectScreen`](OniFramework.Library/WorldSelectScreen.cs), [`StartingLoadout`](OniFramework.Library/StartingLoadout.cs), [`StartingLoadoutPanel`](OniFramework.Library/StartingLoadoutPanel.cs), [`StartingEquipment`](OniFramework.Library/StartingEquipment.cs), [`StartingStores`](OniFramework.Library/StartingStores.cs) |
 | screen and depth effects *(library)* | [`ScreenEffects`](OniFramework.Library/ScreenEffects.cs), [`CritterLedger`](OniFramework.Library/CritterLedger.cs), [`DepthBox`](OniFramework.Library/DepthBox.cs), [`DepthBoxLook`](OniFramework.Library/DepthBoxLook.cs) (its shader is the `onilibrary-shaders` bundle beside the dll) |
+| chemistry | [`Chemistry`, `ChemSpecies`, `ChemReaction`, `ChemTerm`, `ChemMoles`, `ChemComponent`, `ChemMass`, `ChemApplyResult`, `ChemistryCounters`, `ChemResult`, `ChemReactionKind`, `ChemPhClass`](OniFramework/Chemistry.cs) |
+| planets and the sun | [`PlanetaryEnvironment`, `WorldEnvironment`, `PlanetProfile`](OniFramework/PlanetaryEnvironment.cs), [`SunPath`, `SunState`, `PlanetOrbit`](OniFramework/SunPath.cs), [`SunPathOverlay`, `SunLightClass`](OniFramework/SunPathOverlay.cs) |
+| planetary logistics (`OniFramework.Logistics`, Spaced Out only) | [`LogisticsSystem`, `Exchanges`, `Exchange`, `ExchangeRequest`, `ExchangeContext`, `ExchangeResult`, `ExchangeState`, `StandingExchange`, `RocketCarrier`, `LogisticsSaveState`](OniFramework/LogisticsExchanges.cs), [`LogisticsNodes`, `LogisticsEndpoints`, `ILedgerPartner`, `LedgerPartner`, `PartnerProfile`, `PartnerKind`, `EndpointProfile`, `EndpointState`, `LogisticsPartnerEntity`, `LogisticsPartnerEntityConfig`](OniFramework/LogisticsNodes.cs), [`BarterTable`, `BarterRow`, `IPricePolicy`, `BarterPricePolicy`, `Quote`, `RejectCodes`, `CargoKey`, `CargoLine`, `LedgerInventory`, `LedgerCounters`](OniFramework/LogisticsLedger.cs) |
+| duplicant needs | [`DuplicantNeeds`, `DuplicantNeed`, `DuplicantNeedMonitor`, `DuplicantNeedSource`, `DuplicantNeedSourceWorkable`, `DuplicantNeedSupply`](OniFramework/DuplicantNeeds.cs) |
+| sim events | [`SimTick`](OniFramework/SimTick.cs), [`ElementChokepoints`, `SubstanceAdd`](OniFramework/ElementChokepoints.cs) |
+| codex, strings and sprites | [`Codex`, `CodexCategoryInfo`, `CodexPageInfo`, `CodexSection`, `CodexSystemInfo`, `CodexConversionInfo`, `CodexEntryAdditionInfo`, `CodexAmount`](OniFramework/Codex.cs), [`Localisation`](OniFramework/Localisation.cs), [`ModSprites`](OniFramework/ModSprites.cs) |
+| Project Navigator | [`Navigator`, `NavigatorStrings.NAVIGATOR`](OniFramework/Navigator.cs), [`NavigatorScreen`](OniFramework/NavigatorScreen.cs), [`Catalog`, `CatalogSubstance`, `CatalogTile`, `CatalogChain`, `CatalogLink`, `CatalogPlanned`, `CatalogStatus`](OniFramework/Catalog.cs) (its data files are in `OniFramework/navigator/`) |
+| kanim2 in the game (`OniFramework.Kanim2`) | [`Kanim2Loader`](OniFramework/Kanim2Loader.cs), [`Kanim2Params`](OniFramework/Kanim2Params.cs), [`Kanim2Events`, `Kanim2FrameEvent`](OniFramework/Kanim2Events.cs), [`AnimDrive`](OniFramework/AnimDrive.cs) |
+| kanim2 format (`OniFramework.Kanim2`) *(library)* | [`Kanim2File`, `Kanim2Anim`, `Kanim2Frame`, `Kanim2Element`, `Kanim2Event`, `Kanim2Payload`, `Kanim2Symbol`, `Kanim2SymbolFrame`, `Kanim2NameEntry`, `Kanim2RootCompat`, `Kanim2Schema`, `Kanim2Diagnostic`](OniFramework.Library/Kanim2/Kanim2Document.cs), [`Kanim2Node`, `Kanim2Text`, `Kanim2Float`](OniFramework.Library/Kanim2/Kanim2Text.cs), [`Kanim2Validator`](OniFramework.Library/Kanim2/Kanim2Validator.cs), [`Kanim2Param`, `Kanim2Bind`, `Kanim2Bindings`, `Kanim2RampPoint`](OniFramework.Library/Kanim2/Kanim2Bindings.cs), [`Kanim2Convert`, `Kanim2Png`](OniFramework.Library/Kanim2/Kanim2Convert.cs), [`KanimBytes`](OniFramework.Library/Kanim2/KanimBytes.cs), [`Kanim2Edit`](OniFramework.Library/Kanim2/Kanim2Edit.cs), [`Kanim2Image`](OniFramework.Library/Kanim2/Kanim2Image.cs), [`Kanim2Pack`](OniFramework.Library/Kanim2/Kanim2Pack.cs), [`IKanim2PixelOps`, `Kanim2Region`](OniFramework.Library/Kanim2/Kanim2PixelOps.cs), [`Kanim2Placeholder`](OniFramework.Library/Kanim2/Kanim2Placeholder.cs) |
+| patches and shared events *(library)* | [`PatchTable`, `PatchRecord`, `PatchKind`, `PatchFlags`](OniFramework.Library/PatchTable.cs) (its engine, `OniFramework.Harmony3.dll`, is in `OniFramework.Library/harmony3/`), [`GameEvents`](OniFramework.Library/GameEvents.cs), [`BuildingConfigEvents`](OniFramework.Library/BuildingConfigEvents.cs), [`PromptGate`, `PromptRule`, `PromptDescriptor`, `PromptKind`, `PromptVerdict`](OniFramework.Library/PromptGate.cs) |
+| overlays and side screens *(library)* | [`OverlayRegistry`, `OverlaySpec`](OniFramework.Library/OverlayRegistry.cs), [`SideScreens`](OniFramework.Library/SideScreens.cs) |
+| worlds and rockets *(library)* | [`BarrenWorlds`, `BarrenWorldRules`](OniFramework.Library/BarrenWorld.cs), [`PlanetSurfaces`, `SurfaceProfile`, `SurfaceMaterial`](OniFramework.Library/PlanetSurface.cs), [`LandedRockets`, `LandedRocketSpec`, `RocketModuleSpec`](OniFramework.Library/LandedRocket.cs), [`RocketInteriors`, `RocketDeckLayout`, `DeckSpec`, `DeckInfo`, `DeckFixture`, `DeckKind`, `InteriorZone`, `ITankContentsSource`](OniFramework.Library/RocketInteriors.cs), [`NewGameAutopilot`](OniFramework.Library/NewGameAutopilot.cs) |
+| building studio runtime (`OniFramework.Studio`) *(library)* | [`StudioHooks`](OniFramework.Library/Studio/StudioHooks.cs), [`LogicGraph`](OniFramework.Library/Studio/LogicGraph.cs), [`LogicGraphRunner`, `LogicGraphFiles`, `LogicGraphPerf`, `CloneTune`](OniFramework.Library/Studio/LogicGraphRun.cs), [`KanimClones`, `KanimCloneLoop`, `KanimBuildData`, `KanimPorts`](OniFramework.Library/Studio/StudioBuildings.cs) |
 | library versions *(library)* | [`LibraryVersion`](OniFramework.Library/LibraryVersion.cs) |
-| test and demonstration tooling | [`RigHarness`](OniFramework/RigHarness.cs), [`RigBlueprint`](OniFramework.Library/RigBlueprint.cs) *(library)*, [`BlueprintWorld`](OniFramework/BlueprintWorld.cs), [`BlueprintBuilder`](OniFramework/BlueprintBuilder.cs), [`DemoRig`](OniFramework/DemoRig.cs), [`DemoNarrator`](OniFramework/DemoNarrator.cs), [`RigDiagnostics`](OniFramework/RigDiagnostics.cs), [`SimCorpus`](OniFramework/SimCorpus.cs), [`SimExtSelfTest`](OniFramework/SimExtSelfTest.cs), [`DebugInspectorServer`](OniFramework/DebugInspectorServer.cs), [`DebugBulkRoutes`](OniFramework/DebugBulkRoutes.cs), [`Determinism`](OniFramework/Determinism.cs) |
+| test and demonstration tooling | [`RigHarness`](OniFramework/RigHarness.cs), [`RigBlueprint`](OniFramework.Library/RigBlueprint.cs) *(library)*, [`BlueprintWorld`](OniFramework/BlueprintWorld.cs), [`BlueprintBuilder`](OniFramework/BlueprintBuilder.cs), [`DemoRig`](OniFramework/DemoRig.cs), [`DemoNarrator`](OniFramework/DemoNarrator.cs), [`RigDiagnostics`](OniFramework/RigDiagnostics.cs), [`SimCorpus`](OniFramework/SimCorpus.cs), [`SimExtSelfTest`](OniFramework/SimExtSelfTest.cs), [`DebugInspectorServer`](OniFramework/DebugInspectorServer.cs), [`DebugBulkRoutes`](OniFramework/DebugBulkRoutes.cs), [`Determinism`](OniFramework/Determinism.cs), [`RunRecorder`](OniFramework/RunRecorder.cs) |
 
 Each type's XML documentation is its reference. The simulation behaviour behind each surface is
 documented in [`oni-sim-replacement/docs`](https://github.com/Salacious-Oni-Dev/oni-sim-replacement/tree/main/docs).
@@ -139,7 +166,11 @@ ONI_GAME=/path/to/OxygenNotIncluded ./build.sh
 references the game's managed assemblies from there and never copies them into this repository.
 The output is two mod folders: `OniFramework.Library/bin/Release/`, holding
 `OniFramework.Library.dll`, `mod.yaml` and `mod_info.yaml`, and `OniFramework/bin/Release/`,
-holding `OniFramework.dll`, `mod.yaml` and `mod_info.yaml`. The two shader bundles,
+holding `OniFramework.dll`, `mod.yaml`, `mod_info.yaml` and the Project Navigator's data files in
+`navigator/`. The library's folder also carries `OniFramework.Harmony3.dll` and `LICENSE.Harmony`
+from `OniFramework.Library/harmony3/`. The build copies the navigator files from
+`OniFramework/navigator/`; set `ONI_NAVIGATOR_DATA` to copy them from another folder. The renamed
+Harmony build is rebuilt with `tools/harmony3-rename/`, not by `build.sh`. The two shader bundles,
 `onilibrary-shaders` and `oniframework-shaders`, are not built by these scripts: they are built
 with Unity 6000.3.5 from `OniFramework.Library/shaders/` and `OniFramework/shaders/`, and come
 with the release zip. When a built simulation library is found, in `../oni-sim-replacement` or the

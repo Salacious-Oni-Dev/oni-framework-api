@@ -12,8 +12,12 @@ namespace OniFramework
 	{
 		/// <summary>Gauge pressure at the cell's FLOOR, Pa: standard gravity times the liquid mass
 		/// resting on that floor, the cell's own included. A full water cell under three more reads
-		/// 4 x 1000 x 9.81. No gas term: this model puts the pressure on a free surface at 0, so
-		/// add the gas pressure above the surface yourself where it matters.</summary>
+		/// 4 x 1000 x 9.81. With <see cref="Hydrostatics.GasCoupling"/> off (the default) there is no
+		/// gas term: this model puts the pressure on a free surface at 0, so add the gas pressure
+		/// above the surface yourself where it matters. With it on, the reading includes
+		/// the gas pocket over the surface less <see cref="SimTunable.HydroReferencePa"/>, so a pool
+		/// under one atmosphere reads as before, one under more reads higher, and one under a vacuum
+		/// reads up to 101,325 Pa lower (it can be negative).</summary>
 		public float PressurePa;
 		/// <summary>The segment's free-surface height in game rows: the top cell's row plus its
 		/// fill, min(mass / maxMass, 1). Compare with <c>Grid.CellToXY(cell).y</c>; the surface of
@@ -253,9 +257,46 @@ namespace OniFramework
 		}
 
 		/// <summary>
+		/// True when the loaded SimDLL has phase H4's <see cref="SimTunable.HydroGasCoupling"/> row
+		/// Says nothing about whether the coupling is on; see <see cref="GasCoupling"/>.
+		/// </summary>
+		public static bool GasCouplingAvailable
+		{
+			get { return SimTunables.IsKnown(SimTunable.HydroGasCoupling); }
+		}
+
+		/// <summary>
+		/// The live value of <see cref="SimTunable.HydroGasCoupling"/>: true while gas pressure over a
+		/// free liquid surface pushes on the liquid (phase H4). False on a DLL without the row.
+		/// </summary>
+		/// <remarks>
+		/// With it on, each free surface reads the pressure of the whole gas pocket over it: the
+		/// connected gas and vacuum cells above the surface, one mean pressure, the empty share of
+		/// every top under it counted as volume at zero pressure. Two pools under separate sealed
+		/// rooms then level where their rooms' pressure difference holds the head between them (the
+		/// SimDLL's hydrotest big-siphon arm: 7.337 m of head against 7.337 m of pressure difference),
+		/// so a liquid airlock between rooms at different pressures no longer sits level. Off (the
+		/// DLL default), the surface pressure is 0 and the solve is 0.77's exactly.
+		/// </remarks>
+		public static bool GasCoupling
+		{
+			get { return SimTunables.GetInt(SimTunable.HydroGasCoupling, 0) != 0; }
+		}
+
+		/// <summary>
+		/// Switches phase H4 on or off (<see cref="GasCoupling"/>). An older DLL answers
+		/// <see cref="SimTunableResult.NoSuchTunable"/>. Only matters while <see cref="Enabled"/>.
+		/// </summary>
+		public static SimTunableResult SetGasCoupling(bool on, ExtOwner owner)
+		{
+			Invalidate();
+			return SimTunables.Set(SimTunable.HydroGasCoupling, on ? 1 : 0, owner);
+		}
+
+		/// <summary>
 		/// Restores every Hydro row, <see cref="SimTunable.HydrostaticsEnabled"/> included, to the
-		/// loaded DLL's defaults (off). The newer solver rows are skipped on an older DLL,
-		/// which does not have them. Returns the first refusal, or Applied.
+		/// loaded DLL's defaults (off). The newer solver rows, <see cref="SimTunable.HydroGasCoupling"/>
+		/// among them, are skipped on an older DLL, which does not have them. Returns the first refusal, or Applied.
 		/// </summary>
 		public static SimTunableResult ResetToStock(ExtOwner owner)
 		{
@@ -266,6 +307,7 @@ namespace OniFramework
 				SimTunable.HydroViscosityReference, SimTunable.HydroLevelShare, SimTunable.HydroMinFlowKg,
 				SimTunable.HydroSolver, SimTunable.HydroSolveTolKg, SimTunable.HydroSolveMaxIters,
 				SimTunable.HydroBulkModulus, SimTunable.HydroReferencePa, SimTunable.HydroFaceCap,
+			SimTunable.HydroGasCoupling,
 			};
 			foreach (SimTunable row in rows)
 			{
@@ -306,7 +348,11 @@ namespace OniFramework
 			{
 				return false;
 			}
-			if (field == null || Time.unscaledTime - fieldTakenAt >= RefreshSeconds)
+			// Frame-synced (the vent patch installs it): the copy is taken once per sim tick where
+			// the game thread waits for the worker anyway, so a read refreshes only a missing or
+			// invalidated field, never a merely old one. See PrepareGameDataPrefix.
+			if (field == null || float.IsNegativeInfinity(fieldTakenAt)
+				|| (!frameSynced && Time.unscaledTime - fieldTakenAt >= RefreshSeconds))
 			{
 				if (!Refresh())
 				{
@@ -414,7 +460,8 @@ namespace OniFramework
 		/// <summary>
 		/// The sim's L2 census (<c>SIM_DebugHydrostaticCensus</c>). The first six are cumulative
 		/// since the sim started; the next four describe the most recent region pass. The six
-		/// after those are phase H2's and read 0 on an older DLL.
+		/// after those are the newer solver's and read 0 on an older DLL; the last two are the gas
+		/// coupling's and read 0 on an older DLL or with <see cref="GasCoupling"/> off.
 		/// </summary>
 		public struct Census
 		{
@@ -453,9 +500,13 @@ namespace OniFramework
 			public double MaxConfinedPa;
 			/// <summary>Rounds the last pass applied its face fluxes in: 1 when every face moved under a quarter cell, up to 64 for a fast pipe.</summary>
 			public double ApplyRounds;
+			/// <summary>Gas pockets over free surfaces in the last pass (0 with <see cref="GasCoupling"/> off).</summary>
+			public double Pockets;
+			/// <summary>Gas and vacuum cells those pockets were flooded over in the last pass.</summary>
+			public double PocketCells;
 		}
 
-		private const int CensusFields = 17;
+		private const int CensusFields = 19;
 		private const int CensusFieldsH1 = 10;
 		private static bool censusUnavailable;
 
@@ -512,6 +563,8 @@ namespace OniFramework
 			census.SealedBodies = v[14];
 			census.MaxConfinedPa = v[15];
 			census.ApplyRounds = v[16];
+			census.Pockets = v[17];
+			census.PocketCells = v[18];
 			return true;
 		}
 
@@ -562,14 +615,72 @@ namespace OniFramework
 					+ "a submerged liquid vent stops at every full cell under L2, so this throws rather "
 					+ "than leave liquid vents that never run underwater.");
 			}
-			harmony.Patch(target, null, new HarmonyMethod(
-				AccessTools.Method(typeof(Hydrostatics), "VentIsValidOutputCellPostfix")));
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(Vent), "IsValidOutputCell", null, PatchKind.Postfix,
+				typeof(Hydrostatics), "VentIsValidOutputCellPostfix"))
+			{
+				throw new InvalidOperationException(
+					"Hydrostatics.InstallVentPatch could not patch Vent.IsValidOutputCell (see the patch "
+					+ "table's MISSING line); liquid vents would never run underwater under L2.");
+			}
+			// A vent read on a stale field would refresh it from Vent.IsValidOutputCell, mid-frame, and
+			// the copy's WaitIdle would hold the game thread until the sim worker finished the frame it
+			// had just been kicked into (about 3 ms a frame). So the copy is taken just before
+			// PrepareGameData: SIM_HandleMessage waits for the worker there anyway, so the copy's wait is a wait the frame already
+			// pays, and the field is the frame PrepareGameData is about to hand the game.
+			if (PatchTable.Declare(harmony.Id, typeof(global::Sim), "HandleMessage",
+				new Type[] { typeof(SimMessageHashes), typeof(int), typeof(byte[]) },
+				PatchKind.Prefix, typeof(Hydrostatics), "PrepareGameDataPrefix"))
+			{
+				frameSynced = true;
+			}
+			else
+			{
+				Debug.LogWarning("[OniFramework] Hydrostatics: could not patch Sim.HandleMessage; liquid "
+					+ "pressure readings refresh on read (every " + RefreshSeconds + " s), which stalls the "
+					+ "game thread on the sim worker.");
+			}
 			ventPatched = true;
+		}
+
+		private static bool frameSynced;
+
+		// Not attributed, wired by InstallVentPatch: see SimExtFrame.HandleMessagePostfix for why.
+		// Returns at once for every message but the frame, and while the mode is off.
+		private static void PrepareGameDataPrefix(SimMessageHashes sim_msg_id)
+		{
+			if (sim_msg_id != SimMessageHashes.PrepareGameData || !Enabled)
+			{
+				return;
+			}
+			try
+			{
+				Refresh();
+			}
+			catch (Exception e)
+			{
+				// A reader's failure must not propagate out of Sim.HandleMessage: the game is
+				// mid-step there.
+				Debug.LogWarning("[OniFramework] Hydrostatics: frame refresh failed: " + e.Message);
+			}
 		}
 
 		private static void VentIsValidOutputCellPostfix(Vent __instance, int output_cell, ref bool __result)
 		{
 			if (__instance == null || __instance.conduitType != ConduitType.Liquid || !Grid.IsValidCell(output_cell))
+			{
+				return;
+			}
+			// When vanilla already lets the vent
+			// output and the outlet is not liquid, or is a liquid cell under its element's maxMass (under L2
+			// only a column's top cell is ever part full), the head there is at most that one cell's own
+			// weight, far under LiquidVentRatedPa, so the L2 answer is the vanilla one. Return without
+			// reading the field: each stale read refreshes it (TryGetPressure -> Refresh), and the copy
+			// waits for the sim worker to go idle (SIM_ExtCopyHydroPressure -> WaitIdle;
+			// up to about 49 ms on the first call after a frame offline). A FULL cell still reads the head, so
+			// a vent at the bottom of a deep low-maxMass column (oil, ~870 kg full, which vanilla's
+			// 1000 kg test passes) keeps its rating.
+			if (__result && (!Grid.IsLiquid(output_cell) || Grid.Mass[output_cell] < Grid.Element[output_cell].maxMass))
 			{
 				return;
 			}

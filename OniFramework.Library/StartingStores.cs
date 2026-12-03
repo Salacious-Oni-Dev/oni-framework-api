@@ -68,10 +68,9 @@ namespace OniFramework
 				return;
 			}
 			installed = true;
-			harmony.Patch(
-				HarmonyLib.AccessTools.Method(typeof(TemplateLoader), "PlaceBuilding"),
-				new HarmonyLib.HarmonyMethod(
-					HarmonyLib.AccessTools.Method(typeof(StartingStores), "PlaceBuildingPrefix")));
+			// Declared in the patch table.
+			PatchTable.Declare(harmony.Id, typeof(TemplateLoader), "PlaceBuilding", null,
+				PatchKind.Prefix, typeof(StartingStores), "PlaceBuildingPrefix");
 		}
 
 		/// <summary>

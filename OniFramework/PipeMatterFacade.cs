@@ -799,13 +799,165 @@ namespace OniFramework
 		public static bool BillLatentHeatToNetwork(int cell, bool gasConduit, ConduitFlow flow,
 			float joules)
 		{
+			return BillLatentHeatToNetwork(ResolveNetworkCells(cell, gasConduit), gasConduit, flow,
+				joules);
+		}
+
+		/// <summary>
+		/// The joules a conduit network can GIVE UP to an endothermic phase change (melting,
+		/// evaporating) before its coldest tile would fall below <paramref name="floorK"/>:
+		/// the network's total heat capacity times the headroom of its coldest tile, because
+		/// <see cref="BillLatentHeatToNetwork(int[], bool, ConduitFlow, float)"/> applies one
+		/// uniform delta to every tile. Zero when the network holds nothing or is already at
+		/// or below the floor. The floor is never taken below
+		/// <see cref="MinimumConduitTemperatureK"/>.
+		///
+		/// This is Stationeers' energy budget for a phase change. `Mole.ChangeState` does not
+		/// convert a fixed fraction and bill whatever that costs; it first asks how much energy
+		/// the atmosphere holds above a target -- `IdealGas.Energy(Temperature - target, cp,
+		/// Quantity)`, the target floored at `FreezingTemperature / 2` -- and converts only what
+		/// that energy pays for. Without it a line with almost no gas left (0.77 J/K measured on
+		/// the CHAINPUMP canary) was billed a melt it could not afford, held at the
+		/// 1 K floor with the residue only counted, froze again, and cycled until the tile broke.
+		/// </summary>
+		public static float AffordableEndothermicJoules(int cell, bool gasConduit, ConduitFlow flow,
+			float floorK)
+		{
+			if (flow == null)
+			{
+				return 0f;
+			}
+
+			int[] cells = ResolveNetworkCells(cell, gasConduit);
+			float floor = Mathf.Max(floorK, MinimumConduitTemperatureK);
+			float totalHeatCapacityJPerK = 0f;
+			float coldestK = float.MaxValue;
+			for (int i = 0; i < cells.Length; i++)
+			{
+				totalHeatCapacityJPerK += NetworkTileHeatCapacityJPerK(cells[i], gasConduit, flow);
+				float tileColdestK = ColdestTileTemperatureK(cells[i], gasConduit, flow);
+				if (tileColdestK < coldestK)
+				{
+					coldestK = tileColdestK;
+				}
+			}
+
+			if (totalHeatCapacityJPerK <= 0f || coldestK == float.MaxValue || coldestK <= floor)
+			{
+				return 0f;
+			}
+
+			return totalHeatCapacityJPerK * (coldestK - floor);
+		}
+
+		/// <summary>
+		/// Bills an ENDOTHERMIC phase change to its conduit network only as far as the network can
+		/// pay without its coldest tile falling below <paramref name="floorK"/>, and returns the
+		/// fraction of the bill that was paid (0..1). The caller converts that fraction of its
+		/// mass and leaves the rest as it was, so energy and matter move together and nothing is
+		/// clamped or counted away.
+		///
+		/// <paramref name="joules"/> keeps <see cref="BillLatentHeatToNetwork(int[], bool,
+		/// ConduitFlow, float)"/>'s sign convention: negative is heat absorbed. A non-negative bill
+		/// (freezing, condensing) needs no budget, is billed in full through that method and
+		/// returns 1 when it landed, 0 when there was nothing to take it.
+		///
+		/// <paramref name="floorK"/> is the caller's target, normally the converting element's
+		/// freezing point / 2 (`Mole.ChangeState`'s floor); see
+		/// <see cref="AffordableEndothermicJoules"/>.
+		/// </summary>
+		public static float BillEndothermicToNetwork(int cell, bool gasConduit, ConduitFlow flow,
+			float joules, float floorK)
+		{
+			if (flow == null)
+			{
+				return 0f;
+			}
+
+			if (joules >= 0f)
+			{
+				return joules == 0f || BillLatentHeatToNetwork(cell, gasConduit, flow, joules)
+					? 1f
+					: 0f;
+			}
+
+			float affordableJoules = AffordableEndothermicJoules(cell, gasConduit, flow, floorK);
+			if (affordableJoules <= 0f)
+			{
+				return 0f;
+			}
+
+			float fraction = Mathf.Min(1f, affordableJoules / -joules);
+			return BillLatentHeatToNetwork(cell, gasConduit, flow, joules * fraction) ? fraction : 0f;
+		}
+
+		/// <summary>
+		/// Caps an ENDOTHERMIC conversion (liquid boiling out of a liquid run's contents, liquid
+		/// standing in a gas run evaporating) at the mass the tile it happens in can pay for
+		/// without its coldest content falling below <paramref name="liquid"/>'s freezing point / 2.
+		///
+		/// WHY HERE AND NOT IN <see cref="BillLatentHeatToCell"/>: both converters write the new
+		/// state before they bill (<see cref="ApplyContentsConversion"/>'s Add/SetContents,
+		/// <see cref="ApplyTrappedEvaporation"/>'s TryDrain/SetContents), and the bill returns only
+		/// whether it landed, so it cannot shrink a conversion that has already happened -- billing
+		/// less there would delete joules. The budget has to decide the mass, as
+		/// `Mole.ChangeState` does: `IdealGas.Energy(Temperature - target, cp, Quantity)` with the
+		/// target floored at `FreezingTemperature / 2`, converting only what that pays for. Without
+		/// it a nearly empty liquid line boils itself to the
+		/// 1 K floor and freezes at 12.5 K. Exothermic bills (condensing) need no budget and do not
+		/// come here.
+		///
+		/// The budget is the TILE's, not the network's, because the bill is the tile's: the one
+		/// Atmosphere the mole is in. Logged once per (site, cell) the first time it binds.
+		/// </summary>
+		private static float CapEndothermicMassKg(string site, int cell, bool gasConduit,
+			ConduitFlow flow, Element liquid, float proposedKg, float latentHeatJPerKg)
+		{
+			if (proposedKg <= 0f || latentHeatJPerKg <= 0f || flow == null || liquid == null)
+			{
+				return proposedKg;
+			}
+
+			float floorK = Mathf.Max(liquid.lowTemp * 0.5f, MinimumConduitTemperatureK);
+			float heatCapacityJPerK = NetworkTileHeatCapacityJPerK(cell, gasConduit, flow);
+			float coldestK = ColdestTileTemperatureK(cell, gasConduit, flow);
+			float affordableJ = heatCapacityJPerK > 0f && coldestK < float.MaxValue
+				&& coldestK > floorK
+				? heatCapacityJPerK * (coldestK - floorK)
+				: 0f;
+			float affordableKg = affordableJ / latentHeatJPerKg;
+			if (affordableKg >= proposedKg)
+			{
+				return proposedKg;
+			}
+
+			endothermicLimitHits++;
+			if (endothermicLimitLogged.Add(((long)cell << 1) | (gasConduit ? 1L : 0L))
+				&& endothermicLimitLogged.Count <= 64)
+			{
+				Debug.LogWarning(string.Format(
+					"[OniFramework] endo-limit site={0} cell={1} {2} {3:F2} K floor {4:F2} K "
+					+ "C {5:F2} J/K proposed {6:F5} kg affordable {7:F5} kg",
+					site, cell, liquid.id, coldestK, floorK, heatCapacityJPerK, proposedKg,
+					Mathf.Max(affordableKg, 0f)));
+			}
+			return Mathf.Max(affordableKg, 0f);
+		}
+
+		private static int endothermicLimitHits;
+		private static readonly HashSet<long> endothermicLimitLogged = new HashSet<long>();
+
+		/// <summary>How often <see cref="CapEndothermicMassKg"/> cut a native boil or evaporation.</summary>
+		public static int EndothermicLimitHits => endothermicLimitHits;
+
+		/// <summary>The cells of the network <paramref name="cell"/> belongs to, or just that cell.</summary>
+		private static int[] ResolveNetworkCells(int cell, bool gasConduit)
+		{
 			PipeContentType contentType = gasConduit ? PipeContentType.Gas : PipeContentType.Liquid;
-			int[] cells = PipeNetworkFacade.TryGetNetworkState(cell, contentType,
+			return PipeNetworkFacade.TryGetNetworkState(cell, contentType,
 					out PipeNetworkState state) && state.Cells != null && state.Cells.Length > 0
 				? state.Cells
 				: new int[] { cell };
-
-			return BillLatentHeatToNetwork(cells, gasConduit, flow, joules);
 		}
 
 		/// <summary>
@@ -1160,11 +1312,14 @@ namespace OniFramework
 		/// <param name="cell">Any tile of the network.</param>
 		/// <param name="contentType">Which network at that cell.</param>
 		/// <param name="tickSeconds">Elapsed simulated time since the caller's last call.</param>
-		/// <param name="ratePerSecond">Fraction of the convertible mass per second; Stationeers'
-		/// own shape is 0.1.</param>
-		/// <param name="minRemainderKg">Do not leave physically meaningless dust behind.</param>
+		/// <param name="ratePerSecond">Stationeers' tick ratio per second (0.2 = 0.1 per 0.5 s
+		/// tick, <see cref="PhaseVessel.PhaseChangeRatePerSecond"/>), compounded to
+		/// <paramref name="tickSeconds"/>.</param>
+		/// <param name="lowBoundMoles">Stationeers' small-amount bound in mol (ratio 0.5 below it,
+		/// <see cref="PhaseVessel.PhaseChangeLowBoundMoles"/>).</param>
 		public static float TickNetworkPhaseChange(int cell, PipeContentType contentType,
-			float tickSeconds, float ratePerSecond = 0.1f, float minRemainderKg = 0.01f)
+			float tickSeconds, float ratePerSecond = PhaseVessel.PhaseChangeRatePerSecond,
+			float lowBoundMoles = PhaseVessel.PhaseChangeLowBoundMoles)
 		{
 			if (tickSeconds <= 0f)
 			{
@@ -1276,8 +1431,15 @@ namespace OniFramework
 					continue;
 				}
 
-				if (!MaterialPropertyRegistry.TryGetEvaporationTemperatureClampedK(contents.element,
-					pressurePa, out float boundaryK))
+				// A gas condenses at its OWN pressure in the run, behind the MinLiquidPressure floor
+				// at the total (the sim PHASE
+				// policy's rule); a liquid boils against the headspace total.
+				float boundaryK;
+				if (gasConduit
+					? !PipeNetworkFacade.TryGetCondensationBoundaryK(state, contents.element,
+						out boundaryK)
+					: !MaterialPropertyRegistry.TryGetEvaporationTemperatureClampedK(contents.element,
+						pressurePa, out boundaryK))
 				{
 					continue;
 				}
@@ -1298,7 +1460,7 @@ namespace OniFramework
 
 				GasMixtureFacade.ComputePhaseChangeStep(contents.mass, contents.temperature,
 					boundaryK, latentHeatJPerKg, element.specificHeatCapacity * GramsPerKilogram,
-					tickSeconds, ratePerSecond, minRemainderKg,
+					tickSeconds, ratePerSecond, PhaseVessel.PhaseLowBoundKg(element, lowBoundMoles),
 					out float convertedMassKg, out float _);
 
 				if (convertedMassKg <= 0f)
@@ -1320,7 +1482,7 @@ namespace OniFramework
 			if (!gasConduit && boils.Count > 0)
 			{
 				convertedTotalKg += ApplySaturationCappedBoils(boils, bodies, flow, haveHeadspace,
-					headspaceM3, pressurePa, Mathf.Clamp01(ratePerSecond * tickSeconds));
+					headspaceM3, pressurePa, PhaseVessel.StationeersTickFraction(ratePerSecond, tickSeconds));
 			}
 
 			// The return leg. Without it the liquid branch above is a one-way pump: every tick it
@@ -1332,7 +1494,7 @@ namespace OniFramework
 			if (!gasConduit)
 			{
 				convertedTotalKg += CondenseHeadspaceGas(state, flow, pressurePa, tickSeconds,
-					ratePerSecond, minRemainderKg);
+					ratePerSecond, lowBoundMoles);
 			}
 
 			return convertedTotalKg;
@@ -1370,6 +1532,7 @@ namespace OniFramework
 		// Main thread only.
 		private static readonly List<BoilProposal> BoilScratch = new List<BoilProposal>();
 		private static readonly List<LiquidBody> BodyScratch = new List<LiquidBody>();
+		private static readonly Dictionary<int, float> HeadspaceMolesScratch = new Dictionary<int, float>();
 
 		private static void AddToBody(List<LiquidBody> bodies, SimHashes element, float massKg,
 			float temperatureK)
@@ -1573,6 +1736,29 @@ namespace OniFramework
 			ConduitFlow.ConduitContents contents, Element product, float convertedMassKg,
 			float latentHeatJPerKg)
 		{
+			// A liquid that boils into a gas AND an ore (Salt Water, Brine, Mod 2's Caustic
+			// Solution) does not boil in a pipe: the ore is a solid a liquid tile cannot hold, and
+			// writing the whole mass as the gas turned the ore into Steam (CHLORALKALI run 3, 29 g
+			// of caustic). The same rule as Combustion's D4. Here rather than in either decider so
+			// the managed pass and the sim's PHASE proposals both obey it.
+			if (!gasConduit)
+			{
+				Element source = ElementLoader.FindElementByHash(contents.element);
+				if (source != null && source.highTempTransitionOreID != SimHashes.Vacuum
+					&& source.highTempTransitionOreMassConversion > 0f)
+				{
+					return 0f;
+				}
+
+				// Boiling absorbs its latent heat out of this tile: convert only what it can pay.
+				convertedMassKg = CapEndothermicMassKg("BoilContents", c, false, flow, source,
+					convertedMassKg, latentHeatJPerKg);
+				if (convertedMassKg <= 0f)
+				{
+					return 0f;
+				}
+			}
+
 			// Germs ride the mass they are actually on. Splitting by mass fraction and giving
 			// the remainder the integer rounding leftover keeps the total exactly conserved.
 			int convertedDisease = 0;
@@ -1761,6 +1947,13 @@ namespace OniFramework
 		{
 			convertedMassKg = Mathf.Min(convertedMassKg,
 				TrappedEvaporationHeadroomKg(flow, cell, vapour));
+			if (convertedMassKg > 0f && TryGet(true, cell, out TrappedMatter standing)
+				&& standing.ElementIdx >= 0 && standing.ElementIdx < ElementLoader.elements.Count)
+			{
+				// Evaporating absorbs its latent heat out of this tile: convert only what it can pay.
+				convertedMassKg = CapEndothermicMassKg("EvaporateTrapped", cell, true, flow,
+					ElementLoader.elements[standing.ElementIdx], convertedMassKg, latentHeatJPerKg);
+			}
 			if (convertedMassKg <= 0f)
 			{
 				return 0f;
@@ -1852,7 +2045,7 @@ namespace OniFramework
 		/// does not fit stays in the headspace, which is the physically sensible outcome anyway.
 		/// </summary>
 		private static float CondenseHeadspaceGas(PipeNetworkState state, ConduitFlow flow,
-			float pressurePa, float tickSeconds, float ratePerSecond, float minRemainderKg)
+			float pressurePa, float tickSeconds, float ratePerSecond, float lowBoundMoles)
 		{
 			if (pressurePa <= 0f)
 			{
@@ -1860,6 +2053,26 @@ namespace OniFramework
 			}
 
 			float condensedKg = 0f;
+
+			// Each standing gas is judged at its OWN share of the headspace, behind the
+			// MinLiquidPressure floor at the headspace total (the sim PHASE
+			// policy's ProposeHeadspace). Moles by species first,
+			// because a share is of the whole headspace. Static scratch, main thread only, as
+			// BoilScratch.
+			Dictionary<int, float> headspaceMoles = HeadspaceMolesScratch;
+			headspaceMoles.Clear();
+			float headspaceTotalMoles = 0f;
+			foreach (int cell in state.Cells)
+			{
+				if (TryGet(false, cell, out TrappedMatter standing) && standing.MassKg > 0f
+					&& ElementLoader.elements[standing.ElementIdx].IsGas)
+				{
+					float moles = PipeNetworkFacade.MolesOf(standing.ElementIdx, standing.MassKg);
+					headspaceMoles[standing.ElementIdx] =
+						(headspaceMoles.TryGetValue(standing.ElementIdx, out float sum) ? sum : 0f) + moles;
+					headspaceTotalMoles += moles;
+				}
+			}
 
 			foreach (int cell in state.Cells)
 			{
@@ -1880,8 +2093,17 @@ namespace OniFramework
 					continue;
 				}
 
+				if (MaterialPropertyRegistry.TryGetMinLiquidPressurePa(gas.id, out float floorPa)
+					&& pressurePa < floorPa)
+				{
+					continue;
+				}
+				float ownPa = headspaceTotalMoles > 0f
+					&& headspaceMoles.TryGetValue(matter.ElementIdx, out float ownMoles) && ownMoles > 0f
+					? pressurePa * Mathf.Clamp01(ownMoles / headspaceTotalMoles)
+					: pressurePa;
 				if (!MaterialPropertyRegistry.TryGetEvaporationTemperatureClampedK(gas.id,
-					pressurePa, out float boundaryK) || matter.TemperatureK >= boundaryK)
+					ownPa, out float boundaryK) || matter.TemperatureK >= boundaryK)
 				{
 					continue;
 				}
@@ -1899,7 +2121,7 @@ namespace OniFramework
 
 				GasMixtureFacade.ComputePhaseChangeStep(matter.MassKg, matter.TemperatureK,
 					boundaryK, latentHeatJPerKg, gas.specificHeatCapacity * GramsPerKilogram,
-					tickSeconds, ratePerSecond, minRemainderKg,
+					tickSeconds, ratePerSecond, PhaseVessel.PhaseLowBoundKg(gas, lowBoundMoles),
 					out float convertedMassKg, out float _);
 
 				condensedKg += ApplyHeadspaceCondensation(flow, cell, liquid, convertedMassKg,

@@ -144,7 +144,7 @@ namespace OniFramework
 
 		[DllImport("SimDLL")]
 		private static extern int SIM_ConduitNetworkPolicy(int conduitType, int networkId,
-			int flags, float mixFraction, float phaseRatePerSecond, float phaseMinRemainderKg);
+			int flags, float mixFraction, float phaseRatePerSecond, float phaseLowBoundMoles);
 
 		[DllImport("SimDLL")]
 		private static extern int SIM_ConduitTrappedSet(int conduitType, int cell, int elementIdx,
@@ -521,7 +521,7 @@ namespace OniFramework
 			public ConduitNetworkPolicy Flags;
 			public float MixFraction;
 			public float PhaseRatePerSecond;
-			public float PhaseMinRemainderKg;
+			public float PhaseLowBoundMoles;
 		}
 
 		private static readonly LayerBinding Gas = new LayerBinding { ContentType = PipeContentType.Gas };
@@ -790,15 +790,18 @@ namespace OniFramework
 		/// is out of range for a flag that is set: <paramref name="mixFraction"/> in
 		/// (0, <see cref="MaxMixFraction"/>] for <see cref="ConduitNetworkPolicy.Mix"/> (the default
 		/// is that ceiling); <paramref name="phaseRatePerSecond"/> &gt; 0 and
-		/// <paramref name="phaseMinRemainderKg"/> &gt;= 0 for <see cref="ConduitNetworkPolicy.Phase"/>
-		/// (the defaults are Stationeers' 10 %/s and the managed pass's 10 g floor). Returns true
+		/// <paramref name="phaseLowBoundMoles"/> &gt;= 0 for <see cref="ConduitNetworkPolicy.Phase"/>
+		/// (the defaults are Stationeers' own: <c>Mole.ChangeState</c>'s
+		/// 0.1 per 0.5 s tick = 0.2/s, and <c>Mole.LowStateChangeQuantityBound</c>, 0.1 mol, under
+		/// which the tick ratio is 0.5; the sim turns the moles into kg with the boundary gas's
+		/// molecular mass). Returns true
 		/// when stored; it takes effect at once if the cell is in a partitioned run, otherwise at
 		/// the next rebuild that puts it in one. A broken conduit is in no run. Storing the same
 		/// policy again is free.
 		/// </summary>
 		public static bool SetPolicy(int cell, PipeContentType contentType, ConduitNetworkPolicy policy,
-			float mixFraction = MaxMixFraction, float phaseRatePerSecond = 0.1f,
-			float phaseMinRemainderKg = 0.01f)
+			float mixFraction = MaxMixFraction, float phaseRatePerSecond = PhaseVessel.PhaseChangeRatePerSecond,
+			float phaseLowBoundMoles = PhaseVessel.PhaseChangeLowBoundMoles)
 		{
 			if (unavailable)
 			{
@@ -811,7 +814,7 @@ namespace OniFramework
 				return false;
 			}
 			if (phase && (!(phaseRatePerSecond > 0f) || float.IsInfinity(phaseRatePerSecond)
-				|| !(phaseMinRemainderKg >= 0f) || float.IsInfinity(phaseMinRemainderKg)))
+				|| !(phaseLowBoundMoles >= 0f) || float.IsInfinity(phaseLowBoundMoles)))
 			{
 				return false;
 			}
@@ -821,13 +824,13 @@ namespace OniFramework
 				Flags = policy,
 				MixFraction = mix ? mixFraction : 0f,
 				PhaseRatePerSecond = phase ? phaseRatePerSecond : 0f,
-				PhaseMinRemainderKg = phase ? phaseMinRemainderKg : 0f,
+				PhaseLowBoundMoles = phase ? phaseLowBoundMoles : 0f,
 			};
 			PolicyEntry existing;
 			if (b.Policies.TryGetValue(cell, out existing) && existing.Flags == entry.Flags
 				&& existing.MixFraction == entry.MixFraction
 				&& existing.PhaseRatePerSecond == entry.PhaseRatePerSecond
-				&& existing.PhaseMinRemainderKg == entry.PhaseMinRemainderKg
+				&& existing.PhaseLowBoundMoles == entry.PhaseLowBoundMoles
 				&& EnsureBound(b))
 			{
 				// Already stored and already pushed -- every bind re-applies the whole table, so an
@@ -955,7 +958,7 @@ namespace OniFramework
 				Flags = a.Flags | b.Flags,
 				MixFraction = Math.Max(a.MixFraction, b.MixFraction),
 				PhaseRatePerSecond = Math.Max(a.PhaseRatePerSecond, b.PhaseRatePerSecond),
-				PhaseMinRemainderKg = Math.Max(a.PhaseMinRemainderKg, b.PhaseMinRemainderKg),
+				PhaseLowBoundMoles = Math.Max(a.PhaseLowBoundMoles, b.PhaseLowBoundMoles),
 			};
 		}
 
@@ -965,7 +968,7 @@ namespace OniFramework
 			try
 			{
 				ok = SIM_ConduitNetworkPolicy(NativeType(contentType), networkId, (int)policy.Flags,
-					policy.MixFraction, policy.PhaseRatePerSecond, policy.PhaseMinRemainderKg);
+					policy.MixFraction, policy.PhaseRatePerSecond, policy.PhaseLowBoundMoles);
 			}
 			catch (EntryPointNotFoundException)
 			{
@@ -984,7 +987,7 @@ namespace OniFramework
 				// and say once that this DLL cannot convect.
 				ConduitNetworkPolicy without = policy.Flags & ~ConduitNetworkPolicy.Convection;
 				ok = SIM_ConduitNetworkPolicy(NativeType(contentType), networkId, (int)without,
-					policy.MixFraction, policy.PhaseRatePerSecond, policy.PhaseMinRemainderKg);
+					policy.MixFraction, policy.PhaseRatePerSecond, policy.PhaseLowBoundMoles);
 				if (ok != 0 && !convectionWarned)
 				{
 					convectionWarned = true;
@@ -1282,17 +1285,15 @@ namespace OniFramework
 			{
 				return;
 			}
-			MethodInfo sim200ms = AccessTools.Method(typeof(ConduitTemperatureManager), "Sim200ms",
-				new Type[] { typeof(float) });
-			if (sim200ms == null)
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(ConduitTemperatureManager), "Sim200ms",
+				new Type[] { typeof(float) }, PatchKind.Postfix, typeof(SimConduitNetworks), "Sim200msPostfix"))
 			{
 				throw new InvalidOperationException(
 					"SimConduitNetworks.Install could not find ConduitTemperatureManager.Sim200ms(float). "
 					+ "The game build has moved and phase decisions would silently never be applied, so "
 					+ "this throws instead. Re-check the member against the current game assembly.");
 			}
-			harmony.Patch(sim200ms, null, new HarmonyMethod(
-				AccessTools.Method(typeof(SimConduitNetworks), "Sim200msPostfix")));
 			installed = true;
 		}
 

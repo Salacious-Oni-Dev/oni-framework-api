@@ -203,8 +203,14 @@ namespace OniFramework
 					+ "Without it no building would ever be given a thermal profile and every "
 					+ "radiator would be an ordinary pipe, so this throws rather than degrading.");
 			}
-			harmony.Patch(sim200ms, null, new HarmonyMethod(
-				AccessTools.Method(typeof(Convection), "Sim200msPostfix")));
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(StructureTemperatureComponents), "Sim200ms",
+				new[] { typeof(float) }, PatchKind.Postfix, typeof(Convection), "Sim200msPostfix"))
+			{
+				throw new InvalidOperationException(
+					"Convection.Install could not patch StructureTemperatureComponents.Sim200ms(float) "
+					+ "(see the patch table's MISSING line).");
+			}
 			installed = true;
 		}
 

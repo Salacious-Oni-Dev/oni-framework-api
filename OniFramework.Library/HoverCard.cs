@@ -278,11 +278,14 @@ namespace OniFramework
                     + "before shipping.");
             }
 
-            harmony.Patch(endDrawing,
-                new HarmonyMethod(AccessTools.Method(typeof(HoverCard), "EndDrawingPrefix"))
-                {
-                    priority = Priority.Low,
-                });
+            // Declared in the patch table.
+            if (!PatchTable.Declare(harmony.Id, typeof(HoverTextDrawer), "EndDrawing", null,
+                PatchKind.Prefix, typeof(HoverCard), "EndDrawingPrefix", priority: Priority.Low))
+            {
+                throw new InvalidOperationException(
+                    "HoverCard.Install could not patch HoverTextDrawer.EndDrawing() (see the patch "
+                    + "table MISSING line), so this throws as harmony.Patch did.");
+            }
 
             installed = true;
         }

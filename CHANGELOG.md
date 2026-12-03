@@ -3,7 +3,120 @@
 Notable changes to this repository, newest first. All SDK repositories share one version
 number per release; see [Compatibility](https://github.com/Salacious-Oni-Dev/oni-sdk-docs/blob/main/guides/compatibility.md).
 
-## 0.1.0-alpha.2 (2026-10-12)
+## 0.1.0-beta.1
+
+Oxygen Not Included: now with actual reasons for the oxygen to be not included.
+
+API level 0.3, library version 1.4. The game target is U60, build 764025, Spaced Out. Nothing
+public is removed. Two public constants change value (below); every other Alpha 2 surface is
+unchanged.
+
+- **Two constants change value.** A `const` is compiled into the mod that reads it, so a mod
+  built against Alpha 2 keeps the old value until it is rebuilt against this release.
+  - `DissolvedCargo.MaxPayloads` is 16, up from 8.
+  - `PhaseVessel.PhaseChangeRatePerSecond` is 0.2, up from 0.1. This is Stationeers' own rate.
+    `PhaseVessel.PhaseChangeLowBoundMoles` and `PhaseVessel.PhaseLowBoundKg` add Stationeers'
+    small-amount rule, which replaces the 10 g remainder floor. The simulation library shipped
+    with this release does not yet apply the small-amount rule or compound the rate to the
+    caller's step itself; a later release does. The `PhaseVessel` documentation says which
+    members this affects.
+- New in the framework:
+  - `Chemistry`: species, a reaction table and an executor that runs a reaction on masses the
+    caller holds. A reaction row holds reactants and products per kilogram of extent, so it is
+    mass-balanced by construction; its heat comes from the species' enthalpies of formation.
+    With `ChemSpecies`, `ChemReaction`, `ChemTerm`, `ChemMoles`, `ChemComponent`, `ChemMass`,
+    `ChemApplyResult`, `ChemistryCounters`, `ChemResult`, `ChemReactionKind` and `ChemPhClass`.
+  - `PlanetaryEnvironment`: give a world an environment and read it back: how cold its sky is,
+    how much sun reaches the ground, and what its surface atmosphere is held at
+    (`WorldEnvironment`). `PlanetProfile` shapes a planet's day-night temperature, after
+    Stationeers' temperature curve.
+  - `SunPath`: a sun that rises, crosses and sets on a planet's own schedule, and reaches the
+    light that solar panels and plants read. `PlanetOrbit` holds the colony's latitude, the
+    axial tilt and the year; `SunState` is the sun at one instant. `SunPathOverlay` and
+    `SunLightClass` paint the direct beam over the active world, for debugging.
+  - `OniFramework.Logistics`, Spaced Out only: trading partners on the cluster map, and
+    exchanges made by bound rockets that fly to them. Barter is by fixed-ratio rows, with no
+    currency. Cargo carries its temperature and germs, and every ledger counts its mass, so
+    matter is moved, never created. Entry point `LogisticsSystem`; partners in `LogisticsNodes`,
+    `ILedgerPartner`, `LedgerPartner`, `PartnerProfile`, `PartnerKind`,
+    `LogisticsPartnerEntity` and `LogisticsPartnerEntityConfig`; home pads in
+    `LogisticsEndpoints`, `EndpointProfile` and `EndpointState`; exchanges in `Exchanges`,
+    `Exchange`, `ExchangeRequest`, `ExchangeContext`, `ExchangeResult`, `ExchangeState`,
+    `StandingExchange` and `RocketCarrier`; pricing in `BarterTable`, `BarterRow`,
+    `IPricePolicy`, `BarterPricePolicy`, `Quote` and `RejectCodes`; cargo in `CargoKey`,
+    `CargoLine`, `LedgerInventory` and `LedgerCounters`; saved state in `LogisticsSaveState`.
+  - `DuplicantNeeds`: a mod adds a duplicant need the way the game has Calories: an amount that
+    drains, a low band and a zero band with their effects, and buildings where a personal-needs
+    chore refills it. With `DuplicantNeed`, `DuplicantNeedMonitor`, `DuplicantNeedSource`,
+    `DuplicantNeedSourceWorkable` and `DuplicantNeedSupply`.
+  - `SimTick`: the 200 ms sim tick and the generator tick as events, so mods share one patch on
+    each. `ElementChokepoints`: every substance add (geysers, vents, buildings) and every
+    duplicant breath as events, which a mod can observe or take over (`SubstanceAdd`).
+  - `Codex`: the in-game encyclopedia for any mod: categories, pages, simulation systems and
+    the conversions between elements, with `CodexCategoryInfo`, `CodexPageInfo`, `CodexSection`,
+    `CodexSystemInfo`, `CodexConversionInfo`, `CodexEntryAdditionInfo` and `CodexAmount`.
+    `Localisation` translates a mod's strings through the game's own pipeline. `ModSprites`
+    registers a mod's own images as game sprites, by id.
+  - The Project Navigator: a window, opened from the pause menu, that shows the periodic table
+    and every substance the running game has, each with a card (`Navigator`, `NavigatorScreen`,
+    `NavigatorStrings.NAVIGATOR`). Its model is `Catalog`, with `CatalogSubstance`,
+    `CatalogTile`, `CatalogChain`, `CatalogLink`, `CatalogPlanned` and `CatalogStatus`. Its data
+    files ship in `OniFramework/navigator/`, and the build copies them into the mod folder.
+    `ONI_NAVIGATOR_DATA` names another folder of the same files.
+  - kanim2 in the game (`OniFramework.Kanim2`): `Kanim2Loader` loads kanim2 text files as
+    ordinary mod kanims, and is off until a mod turns it on. `Kanim2Params` sets a file's named
+    parameters on an entity. `AnimDrive` keeps an anim's time on the sim's sub-tick instead of
+    on render frames, and `Kanim2Events` with `Kanim2FrameEvent` fire the anim's frame events
+    on that tick.
+  - `RunRecorder` records a test run to disk as a frame sequence for a video encoder.
+- New in the library:
+  - The kanim2 format (`OniFramework.Kanim2`): a kanim as a text file, YAML or JSON, with one
+    schema. The document model is `Kanim2File`, `Kanim2Anim`, `Kanim2Frame`, `Kanim2Element`,
+    `Kanim2Event`, `Kanim2Payload`, `Kanim2Symbol`, `Kanim2SymbolFrame`, `Kanim2NameEntry` and
+    `Kanim2RootCompat`. `Kanim2Node`, `Kanim2Text` and `Kanim2Float` read and write the text;
+    `Kanim2Schema`, `Kanim2Validator` and `Kanim2Diagnostic` check it. `Kanim2Param`,
+    `Kanim2Bind`, `Kanim2Bindings` and `Kanim2RampPoint` describe parameters and what they drive.
+    `Kanim2Convert` converts a game kanim to kanim2 and back, `KanimBytes` reads and writes a
+    kanim's two `.bytes` files byte for byte, and `Kanim2Edit` writes an edit back into the
+    document. `Kanim2Image` and `Kanim2Png` read and write PNGs in plain C#. `Kanim2Pack`,
+    `IKanim2PixelOps` and `Kanim2Region` pack symbol frames into atlas pages.
+    `Kanim2Placeholder` stands in for a file a loader had to skip, so no def holds a null anim.
+  - `PatchTable`: one declared table of every patch a mod applies, and one applier, with
+    `PatchRecord`, `PatchKind` and `PatchFlags`. Its engine is Harmony 3. The library bundles
+    `OniFramework.Library/harmony3/OniFramework.Harmony3.dll`, a Harmony 3.0.0-rc.4 build
+    renamed so it loads beside the game's own Harmony, with one IL fix, under MIT
+    (`LICENSE.Harmony` is beside it). `tools/harmony3-rename/` rebuilds it. Mods never reference
+    it: they keep the game's Harmony attributes and call `PatchTable`.
+  - `GameEvents` and `BuildingConfigEvents`: the game's lifecycle points and a building's config
+    steps as events, so mods share one patch on each instead of each patching the same method.
+  - `PromptGate`: every prompt the game raises passes one of three points, where rules a mod
+    registers can answer it. With `PromptRule`, `PromptDescriptor`, `PromptKind` and
+    `PromptVerdict`.
+  - `OverlayRegistry` with `OverlaySpec` adds an overlay: its mode, its button and its legend
+    entry. `SideScreens` adds a side screen to the details panel.
+  - `BuildingSettings` sets, by name, the settings of a building that a template cannot carry.
+    `PrefabAliases` makes a building prefab that is another prefab under a new id, with a
+    different recipe. `IHeldMixture` is a building that holds a gas mixture in a real volume.
+  - Worlds: `BarrenWorlds` with `BarrenWorldRules` makes a world with nothing living or built on
+    it. `PlanetSurfaces`, `SurfaceProfile` and `SurfaceMaterial` shape a planet's surface and
+    where a colony lands on it. `LandedRockets`, `LandedRocketSpec` and `RocketModuleSpec` put a
+    craft on a world's ground before the first duplicants arrive. `NewGameAutopilot` starts a
+    new game by itself, for testing worldgen and a colony's opening state.
+  - `RocketInteriors`: one interior world per craft and one deck per rocket module, with
+    `RocketDeckLayout`, `DeckSpec`, `DeckInfo`, `DeckFixture`, `DeckKind`, `InteriorZone` and
+    `ITankContentsSource`.
+  - The building studio's runtime (`OniFramework.Studio`), in the library so a building made in
+    the studio and exported to its own mod loads and runs: `StudioHooks`; building logic as a
+    flow chart in `LogicGraph`, `LogicGraphRunner`, `LogicGraphFiles` and `LogicGraphPerf`; and
+    base-game buildings with a studio kanim in `KanimClones`, `KanimCloneLoop`,
+    `KanimBuildData`, `KanimPorts` and `CloneTune`. A copied building keeps its looped banks
+    looping (`CloneLoopRule`), and its fill meter glides to each new level instead of
+    snapping (`KanimCloneMeterGlide`, `MeterGlideRule`).
+- Fixed: `OverlayTextureCache` skipped nothing on game builds from 761015, where the four
+  property-texture callbacks it caches became lambdas held in fields. It now recognises each
+  pass by the callback's method, and its verify mode compares every strip again.
+
+## 0.1.0-alpha.2
 
 Oxygen Not Included: now with actual reasons for the oxygen to be not included.
 
@@ -108,7 +221,7 @@ API level 0.2. Every Alpha 1 surface is unchanged; this release only adds.
   warning for it.
 - `SimExtSelfTest` covers the new surfaces.
 
-## 0.1.0-alpha.1 (2026-10-01)
+## 0.1.0-alpha.1
 
 First public release.
 

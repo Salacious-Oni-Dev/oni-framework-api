@@ -1067,9 +1067,11 @@ namespace OniFramework
 						"Bubbles.Install could not find BubbleManager.InstanceData." + field + ".");
 				}
 			}
-			harmony.Patch(sim33ms,
-				prefix: new HarmonyMethod(AccessTools.Method(typeof(Bubbles), "Sim33msPrefix")),
-				postfix: new HarmonyMethod(AccessTools.Method(typeof(Bubbles), "Sim33msPostfix")));
+			// Declared in the patch table.
+			PatchTable.Declare(harmony.Id, typeof(BubbleManager), "Sim33ms", new Type[] { typeof(float) },
+				PatchKind.Prefix, typeof(Bubbles), "Sim33msPrefix");
+			PatchTable.Declare(harmony.Id, typeof(BubbleManager), "Sim33ms", new Type[] { typeof(float) },
+				PatchKind.Postfix, typeof(Bubbles), "Sim33msPostfix");
 			installed = true;
 		}
 

@@ -221,86 +221,22 @@ namespace OniFramework
 		// REGISTRATION
 		// -------------------------------------------------------------------------------------
 
-		private static bool installed;
-
-		private static BuildingPaintSideScreen prefab;
-
 		/// <summary>
 		/// Put this screen into <c>DetailsScreen</c>'s side-screen list. Idempotent.
 		///
-		/// <c>DetailsScreen.sideScreens</c> is a private serialized field with no accessor, so
-		/// reflection is the only way in -- there is no registration API for side screens in ONI
-		/// and every mod that adds one does this. The failure is contained: if the field cannot
-		/// be found or is not the expected type, the screen is not registered,
-		/// <see cref="PaintableBuilding.UseUserMenuButton"/> is left true, and painting still
-		/// works from the user menu.
+		/// Through <see cref="SideScreens"/>, which this method was the
+		/// first copy of. The failure stays contained: if the list cannot be found, the screen is not
+		/// registered, <see cref="PaintableBuilding.UseUserMenuButton"/> is left true, and painting still
+		/// works from the user menu. <paramref name="harmony"/> is no longer used; the hook patches with
+		/// the framework's own instance.
 		/// </summary>
 		public static void Install(Harmony harmony)
 		{
-			if (installed)
-			{
-				return;
-			}
-			installed = true;
-
-			harmony.Patch(
-				AccessTools.Method(typeof(DetailsScreen), "OnPrefabInit"),
-				postfix: new HarmonyMethod(typeof(BuildingPaintSideScreen), nameof(OnPrefabInitPostfix)));
-		}
-
-		private static void OnPrefabInitPostfix(DetailsScreen __instance)
-		{
-			try
-			{
-				if (prefab == null)
-				{
-					GameObject go = new GameObject("BuildingPaintSideScreen", typeof(RectTransform));
-
-					// Inactive before the component is added so the KScreen never runs on the
-					// prefab itself; DetailsScreen calls Show() on the clone.
-					go.SetActive(false);
-					UnityEngine.Object.DontDestroyOnLoad(go);
-
-					prefab = go.AddComponent<BuildingPaintSideScreen>();
-					prefab.ContentContainer = go;
-					prefab.BuildUi();
-				}
-
-				List<DetailsScreen.SideScreenRef> screens =
-					AccessTools.Field(typeof(DetailsScreen), "sideScreens")
-						?.GetValue(__instance) as List<DetailsScreen.SideScreenRef>;
-				if (screens == null)
-				{
-					FrameworkLog.Warn("BuildingPaintSideScreen: DetailsScreen.sideScreens is not a "
-						+ "List<SideScreenRef>; keeping the user-menu paint button instead.");
-					return;
-				}
-
-				for (int i = 0; i < screens.Count; i++)
-				{
-					if (screens[i] != null && screens[i].screenPrefab is BuildingPaintSideScreen)
-					{
-						return;
-					}
-				}
-
-				screens.Add(new DetailsScreen.SideScreenRef
-				{
-					name = "BuildingPaintSideScreen",
-					screenPrefab = prefab,
-					offset = Vector2.zero,
-					tab = DetailsScreen.SidescreenTabTypes.Config
-				});
-
-				// Only now, with a picker the player can actually reach, does the cycle button
-				// stop being the way to paint.
-				PaintableBuilding.UseUserMenuButton = false;
-			}
-			catch (Exception e)
-			{
-				FrameworkLog.Warn("BuildingPaintSideScreen could not register: " + e.Message
-					+ " -- keeping the user-menu paint button instead.");
-			}
+			SideScreens.Register<BuildingPaintSideScreen>("BuildingPaintSideScreen", s => s.BuildUi(),
+				DetailsScreen.SidescreenTabTypes.Config,
+				// Only now, with a picker the player can actually reach, does the cycle button stop being
+				// the way to paint.
+				s => PaintableBuilding.UseUserMenuButton = false);
 		}
 	}
 }

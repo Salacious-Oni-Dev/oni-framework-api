@@ -149,8 +149,9 @@ namespace OniFramework
 
 			if (!patched)
 			{
-				MethodInfo target = AccessTools.Method(typeof(SaveLoader), "OnSpawn");
-				if (target == null)
+				// Declared in the patch table.
+				if (!PatchTable.Declare(harmony.Id, typeof(SaveLoader), "OnSpawn", null,
+					PatchKind.Prefix, typeof(BlueprintRig), nameof(ArmBeforeLoad)))
 				{
 					FrameworkLog.Error(prefix + "SaveLoader.OnSpawn not found; the blueprint cannot "
 						+ "be armed and the launch will load the save instead.");
@@ -158,8 +159,6 @@ namespace OniFramework
 					pendingBlueprint = null;
 					return;
 				}
-				harmony.Patch(target, prefix: new HarmonyMethod(
-					AccessTools.Method(typeof(BlueprintRig), nameof(ArmBeforeLoad))));
 				patched = true;
 			}
 

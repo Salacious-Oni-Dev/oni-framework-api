@@ -410,10 +410,15 @@ namespace OniFramework
 		/// instead of one per question, which matters because this runs per duplicant per
 		/// breathing tick.
 		///
-		/// A cell that holds no gas at all comes back with every grade at its worst
-		/// (<see cref="OxygenGrade.None"/>, temperature graded from whatever the cell's own
-		/// temperature is) rather than with a "no data" flag: vacuum is a real, and fatal, answer
-		/// to "can this be breathed".
+		/// A cell that holds no gas at all comes back with <see cref="OxygenGrade.None"/> rather
+		/// than with a "no data" flag: vacuum is a real, and fatal, answer to "can this be
+		/// breathed".
+		///
+		/// A Vacuum or Void cell has no air temperature, so it grades Comfortable: there is no air to
+		/// chill or scald the lungs. Its Grid temperature reads 0 K, which would grade Frigid and
+		/// deal lung damage once a second to anyone unsuited in vacuum.
+		/// Vanilla ScaldingMonitor.GetCurrentExternalTemperature also
+		/// skips a vacuum cell's own temperature and uses the body's.
 		/// </summary>
 		public static AirAssessment Assess(int cell)
 		{
@@ -524,7 +529,10 @@ namespace OniFramework
 			}
 
 			assessment.Oxygen = GradeOxygen(assessment.OxygenPartialPressurePa);
-			assessment.Temperature = GradeTemperature(assessment.TemperatureK);
+			SimHashes id = Grid.Element[cell].id;
+			assessment.Temperature = id == SimHashes.Vacuum || id == SimHashes.Void
+				? AirTemperatureGrade.Comfortable
+				: GradeTemperature(assessment.TemperatureK);
 			assessment.CarbonDioxide = GradeContaminant(assessment.CarbonDioxideMoleFraction);
 			assessment.Toxic = GradeContaminant(assessment.ToxicMoleFraction);
 			return assessment;

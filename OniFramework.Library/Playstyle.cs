@@ -277,16 +277,17 @@ namespace OniFramework
 			navigateForward = AccessTools.Method(typeof(NewGameFlowScreen), "NavigateForward");
 			navigateBackward = AccessTools.Method(typeof(NewGameFlowScreen), "NavigateBackward");
 
-			harmony.Patch(AccessTools.Method(typeof(ModeSelectScreen), "OnSpawn"), null,
-				new HarmonyMethod(AccessTools.Method(typeof(PlaystyleRegistry), "ModeSelectPostfix")));
-			harmony.Patch(AccessTools.Method(typeof(ClusterCategorySelectionScreen), "OnSpawn"), null,
-				new HarmonyMethod(AccessTools.Method(typeof(PlaystyleRegistry), "CategoryScreenPostfix")));
-			harmony.Patch(AccessTools.Method(typeof(ColonyDestinationSelectScreen), "OnSpawn"), null,
-				new HarmonyMethod(AccessTools.Method(typeof(PlaystyleRegistry), "DestinationScreenPostfix")));
-			harmony.Patch(AccessTools.Method(typeof(SettingConfig), "ShowInUI"), null,
-				new HarmonyMethod(AccessTools.Method(typeof(PlaystyleRegistry), "ShowInUIPostfix")));
-			harmony.Patch(AccessTools.Method(typeof(BaseNaming), "GenerateBaseNameString"),
-				new HarmonyMethod(AccessTools.Method(typeof(PlaystyleRegistry), "BaseNamePrefix")));
+			// Declared in the patch table.
+			PatchTable.Declare(harmony.Id, typeof(ModeSelectScreen), "OnSpawn", null,
+				PatchKind.Postfix, typeof(PlaystyleRegistry), "ModeSelectPostfix");
+			PatchTable.Declare(harmony.Id, typeof(ClusterCategorySelectionScreen), "OnSpawn", null,
+				PatchKind.Postfix, typeof(PlaystyleRegistry), "CategoryScreenPostfix");
+			PatchTable.Declare(harmony.Id, typeof(ColonyDestinationSelectScreen), "OnSpawn", null,
+				PatchKind.Postfix, typeof(PlaystyleRegistry), "DestinationScreenPostfix");
+			PatchTable.Declare(harmony.Id, typeof(SettingConfig), "ShowInUI", null,
+				PatchKind.Postfix, typeof(PlaystyleRegistry), "ShowInUIPostfix");
+			PatchTable.Declare(harmony.Id, typeof(BaseNaming), "GenerateBaseNameString", null,
+				PatchKind.Prefix, typeof(PlaystyleRegistry), "BaseNamePrefix");
 
 			WorldSelectScreenBuilder.Install(harmony);
 		}

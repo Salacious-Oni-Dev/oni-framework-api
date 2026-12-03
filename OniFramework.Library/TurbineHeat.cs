@@ -231,9 +231,9 @@ namespace OniFramework
 			{
 				return;
 			}
-			MethodInfo tick = AccessTools.Method(
-				typeof(SteamTurbine), "EnergySim200ms", new Type[] { typeof(float) });
-			if (tick == null)
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(SteamTurbine), "EnergySim200ms", new Type[] { typeof(float) },
+				PatchKind.Transpiler, typeof(TurbineHeat), "Transpiler"))
 			{
 				throw new InvalidOperationException(
 					"TurbineHeat.Install could not find SteamTurbine.EnergySim200ms(float). The "
@@ -241,8 +241,6 @@ namespace OniFramework
 					+ "throws rather than degrading, because degrading here means silently leaving "
 					+ "the largest energy deletion in the game switched on.");
 			}
-			harmony.Patch(tick, null, null,
-				new HarmonyMethod(AccessTools.Method(typeof(TurbineHeat), "Transpiler")));
 			installed = true;
 		}
 

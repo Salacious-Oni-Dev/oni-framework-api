@@ -101,22 +101,16 @@ namespace OniFramework
 			}
 			installed = true;
 
-			harmony.Patch(
-				AccessTools.Method(typeof(SaveLoader), "LoadFromWorldGen"),
-				prefix: new HarmonyMethod(AccessTools.Method(typeof(BlueprintWorld), nameof(LoadFromWorldGenPrefix))));
+			// Declared in the patch table.
+			PatchTable.Declare(harmony.Id, typeof(SaveLoader), "LoadFromWorldGen", null,
+				PatchKind.Prefix, typeof(BlueprintWorld), nameof(LoadFromWorldGenPrefix));
 
 			// Installed here rather than separately: it guards a hazard that only a canvas makes
 			// reachable, so it should arm exactly when canvases do and never on its own.
 			StructureTemperatureGuard.Install(harmony);
 
-			MethodInfo generateZones = AccessTools.Method(typeof(SubworldZoneRenderData), "GenerateTexture");
-			if (generateZones != null)
-			{
-				harmony.Patch(generateZones,
-					postfix: new HarmonyMethod(AccessTools.Method(typeof(BlueprintWorld),
-						nameof(ApplyCanvasZone))));
-			}
-			else
+			if (!PatchTable.Declare(harmony.Id, typeof(SubworldZoneRenderData), "GenerateTexture", null,
+				PatchKind.Postfix, typeof(BlueprintWorld), nameof(ApplyCanvasZone)))
 			{
 				Debug.LogWarning("[OniFramework] BlueprintWorld: SubworldZoneRenderData."
 					+ "GenerateTexture not found, so every cell of a canvas will keep the game's "
@@ -124,14 +118,8 @@ namespace OniFramework
 					+ "everywhere on it. See RigBlueprint.CanvasSpec.zone.");
 			}
 
-			MethodInfo worldDetails = AccessTools.Method(typeof(WorldContainer), "SetWorldDetails");
-			if (worldDetails != null)
-			{
-				harmony.Patch(worldDetails,
-					postfix: new HarmonyMethod(AccessTools.Method(typeof(BlueprintWorld),
-						nameof(SealCanvasBorder))));
-			}
-			else
+			if (!PatchTable.Declare(harmony.Id, typeof(WorldContainer), "SetWorldDetails", null,
+				PatchKind.Postfix, typeof(BlueprintWorld), nameof(SealCanvasBorder)))
 			{
 				Debug.LogWarning("[OniFramework] BlueprintWorld: WorldContainer.SetWorldDetails "
 					+ "not found, so a canvas keeps the game's reserved top-border strip and the "
@@ -142,43 +130,37 @@ namespace OniFramework
 			// THE ONE VANILLA NULL CHECK A CANVAS NEEDS AND KLEI DOES NOT HAVE. See
 			// SuppressPinnedPanelNullRef for the whole argument; installed alongside the rest so
 			// it is armed exactly when canvases are.
-			MethodInfo worldInventoryUpdate = AccessTools.Method(typeof(WorldInventory), "Update");
-			if (worldInventoryUpdate != null)
-			{
-				harmony.Patch(worldInventoryUpdate,
-					finalizer: new HarmonyMethod(AccessTools.Method(typeof(BlueprintWorld),
-						nameof(SuppressPinnedPanelNullRef))));
-			}
-			else
+			if (!PatchTable.Declare(harmony.Id, typeof(WorldInventory), "Update", null,
+				PatchKind.Finalizer, typeof(BlueprintWorld), nameof(SuppressPinnedPanelNullRef)))
 			{
 				Debug.LogWarning("[OniFramework] BlueprintWorld: WorldInventory.Update not found; "
 					+ "a canvas run will keep throwing its one-shot PinnedResourcesPanel NRE.");
 			}
 
 			// THE SECOND ONE, and the same argument. See SuppressCellSelectionNullRef.
-			MethodInfo cellSelectionUpdateValues = AccessTools.Method(
-				typeof(CellSelectionObject), "UpdateValues");
-			if (cellSelectionUpdateValues != null)
-			{
-				harmony.Patch(cellSelectionUpdateValues,
-					finalizer: new HarmonyMethod(AccessTools.Method(typeof(BlueprintWorld),
-						nameof(SuppressCellSelectionNullRef))));
-			}
-			else
+			if (!PatchTable.Declare(harmony.Id, typeof(CellSelectionObject), "UpdateValues", null,
+				PatchKind.Finalizer, typeof(BlueprintWorld), nameof(SuppressCellSelectionNullRef)))
 			{
 				Debug.LogWarning("[OniFramework] BlueprintWorld: CellSelectionObject.UpdateValues "
 					+ "not found; a canvas run will throw a DetailsScreen NRE twice a second for "
 					+ "as long as anything is selected.");
 			}
 
-			MethodInfo minionSelect = AccessTools.Method(typeof(MinionSelectScreen), "OnSpawn");
-			if (minionSelect != null)
+			// THE THIRD ONE: not a throw but a warning, six of them every frame. See
+			// QuietOverlayFilterPrefix. The finalizer, not a postfix, puts the map back, so a throw
+			// inside Update can never leave the object holding the empty one.
+			if (!PatchTable.Declare(harmony.Id, typeof(CellSelectionObject), "Update", null,
+					PatchKind.Prefix, typeof(BlueprintWorld), nameof(QuietOverlayFilterPrefix))
+				|| !PatchTable.Declare(harmony.Id, typeof(CellSelectionObject), "Update", null,
+					PatchKind.Finalizer, typeof(BlueprintWorld), nameof(RestoreOverlayFilterFinalizer)))
 			{
-				harmony.Patch(minionSelect,
-					postfix: new HarmonyMethod(AccessTools.Method(typeof(BlueprintWorld),
-						nameof(SkipDuplicantSelection))));
+				Debug.LogWarning("[OniFramework] BlueprintWorld: CellSelectionObject.Update not "
+					+ "found; a canvas run will log 'Overlay screen Instance is null' six times a "
+					+ "frame whenever the cursor is over the world.");
 			}
-			else
+
+			if (!PatchTable.Declare(harmony.Id, typeof(MinionSelectScreen), "OnSpawn", null,
+				PatchKind.Postfix, typeof(BlueprintWorld), nameof(SkipDuplicantSelection)))
 			{
 				Debug.LogWarning("[OniFramework] BlueprintWorld: MinionSelectScreen.OnSpawn not "
 					+ "found, so a blueprint world will stop at the duplicant selection screen "
@@ -513,6 +495,79 @@ namespace OniFramework
 		/// it claims to be guarding.
 		/// </summary>
 		public static int CellSelectionNullRefCount => cellSelectionNullRefCount;
+
+		/// <summary>
+		/// Stops <c>CellSelectionObject.Update</c> logging "Overlay screen Instance is null" once per
+		/// overlay filter on every frame of a blueprint canvas, without changing anything it does.
+		/// The THIRD vanilla null check a canvas needs; the reasoning is the one
+		/// <see cref="SuppressCellSelectionNullRef"/> gives for the second.
+		///
+		/// WHAT VANILLA DOES (Klei's CellSelectionObject). While the app is focused
+		/// and the cursor is over a valid visible cell, Update walks <c>overlayFilterMap</c> (Oxygen,
+		/// GasConduits, LiquidConduits, filled in OnSpawn) and, for each entry, logs that warning
+		/// when <c>OverlayScreen.Instance</c> is null; there are two such objects (selectionObjectA
+		/// and B), so six a frame. That never breaks the loop, so no entry matches,
+		/// <c>flag2</c> stays true and the object goes to the Default layer. A canvas never
+		/// instantiates <c>OverlayScreen</c> (see <see cref="DemoRig.BuildVanillaHud"/> for why),
+		/// so that is every frame the cursor is over the world.
+		///
+		/// WHAT IT COST. With the cursor over the world the warning fires about 800-1000 times a
+		/// second, about 0.06 ms each: 0.37 ms/frame, so a canvas's frame rate depended on where
+		/// the mouse rested.
+		///
+		/// WHY AN EMPTY MAP. With <c>OverlayScreen.Instance</c> null, an empty map takes exactly the
+		/// path the full one does (no match, <c>flag2</c> true, Default layer), minus the warnings;
+		/// the map holds only lambdas, so nothing else reads it in between. Swapped only while a
+		/// canvas is active and the screen is null, so a colony with a HUD is never touched, and
+		/// <see cref="RestoreOverlayFilterFinalizer"/> puts the real map back before Update returns.
+		/// Announced once.
+		/// </summary>
+		private static void QuietOverlayFilterPrefix(CellSelectionObject __instance,
+			out Dictionary<HashedString, Func<bool>> __state)
+		{
+			__state = null;
+			if (Active == null || OverlayScreen.Instance != null || __instance == null)
+			{
+				return;
+			}
+			Dictionary<HashedString, Func<bool>> map = OverlayFilterMapRef(__instance);
+			if (map == null || map.Count == 0)
+			{
+				return;
+			}
+			__state = map;
+			OverlayFilterMapRef(__instance) = EmptyOverlayFilterMap;
+			if (!overlayFilterQuietReported)
+			{
+				overlayFilterQuietReported = true;
+				Debug.Log("[OniFramework] BlueprintWorld: CellSelectionObject.Update runs with an "
+					+ "empty overlay filter map while OverlayScreen.Instance is null (a canvas has "
+					+ "no overlay screen), so vanilla's 'Overlay screen Instance is null' warning, "
+					+ map.Count + " a frame, is not logged; behaviour is unchanged.");
+			}
+		}
+
+		/// <summary>Puts back the map <see cref="QuietOverlayFilterPrefix"/> swapped out, on every
+		/// exit of <c>CellSelectionObject.Update</c>, and returns any exception untouched.</summary>
+		private static Exception RestoreOverlayFilterFinalizer(CellSelectionObject __instance,
+			Dictionary<HashedString, Func<bool>> __state, Exception __exception)
+		{
+			if (__state != null && __instance != null)
+			{
+				OverlayFilterMapRef(__instance) = __state;
+			}
+			return __exception;
+		}
+
+		private static readonly AccessTools.FieldRef<CellSelectionObject, Dictionary<HashedString, Func<bool>>>
+			OverlayFilterMapRef = AccessTools.FieldRefAccess<CellSelectionObject,
+				Dictionary<HashedString, Func<bool>>>("overlayFilterMap");
+
+		/// <summary>Shared and never written: Update only enumerates the map.</summary>
+		private static readonly Dictionary<HashedString, Func<bool>> EmptyOverlayFilterMap =
+			new Dictionary<HashedString, Func<bool>>();
+
+		private static bool overlayFilterQuietReported;
 
 		/// <summary>
 		/// Arms the next scene load to build <paramref name="blueprint"/>, and clears the active

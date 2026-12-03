@@ -120,19 +120,20 @@ namespace OniFramework
 
 			try
 			{
-				MethodInfo target = AccessTools.Method(typeof(BuildWatermark), "RefreshText");
-				if (target == null)
+				// Declared in the patch table.
+				if (!PatchTable.Declare(harmony.Id, typeof(BuildWatermark), "RefreshText", null,
+					PatchKind.Postfix, typeof(BuildStamp), "Restamp"))
 				{
 					Debug.LogWarning("[OniFramework] BuildStamp: BuildWatermark.RefreshText not found; watermark left alone");
 					return;
 				}
-
-				harmony.Patch(target, null,
-					new HarmonyMethod(AccessTools.Method(typeof(BuildStamp), "Restamp")));
 				// The line first composed on the main menu has no SIM version yet; see the class
 				// summary.
-				harmony.Patch(AccessTools.Method(typeof(Game), "OnSpawn"), null,
-					new HarmonyMethod(AccessTools.Method(typeof(BuildStamp), "AfterGameSpawn")));
+				if (!PatchTable.Declare(harmony.Id, typeof(Game), "OnSpawn", null,
+					PatchKind.Postfix, typeof(BuildStamp), "AfterGameSpawn"))
+				{
+					return;
+				}
 				installed = true;
 			}
 			catch (Exception e)

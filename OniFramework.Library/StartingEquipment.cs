@@ -57,8 +57,9 @@ namespace OniFramework
 				return;
 			}
 			installed = true;
-			harmony.Patch(AccessTools.Method(typeof(NewBaseScreen), "SpawnMinions"), null,
-				new HarmonyMethod(AccessTools.Method(typeof(StartingEquipment), "SpawnPostfix")));
+			// Declared in the patch table.
+			PatchTable.Declare(harmony.Id, typeof(NewBaseScreen), "SpawnMinions", null,
+				PatchKind.Postfix, typeof(StartingEquipment), "SpawnPostfix");
 		}
 
 		/// <summary>
@@ -70,6 +71,18 @@ namespace OniFramework
 		/// registry immediately finds it empty and dresses nobody -- which is exactly what the
 		/// first version of this did, and it said so in the log rather than failing.
 		/// </summary>
+		/// <summary>
+		/// What the <c>SpawnMinions</c> postfix does, for an arrival that spawns its colonists
+		/// without it (<see cref="LandedRockets"/>, a craft with no printing pod). Only once installed.
+		/// </summary>
+		internal static void AfterSpawnMinions()
+		{
+			if (installed)
+			{
+				SpawnPostfix();
+			}
+		}
+
 		private static void SpawnPostfix()
 		{
 			if (GameScheduler.Instance == null)
@@ -227,6 +240,16 @@ namespace OniFramework
 
 			item.transform.SetPosition(minion.transform.GetPosition());
 			item.SetActive(value: true);
+
+			// Spawn it now, in component order as Start would next frame (KMonoBehaviour.Spawn is a
+			// no-op the second time). Equipping an item that has not spawned equips it TWICE: Equip
+			// sets isEquipped, and Equippable.OnSpawn then sees it and equips again, so the
+			// AttributeModifiers go on twice (Klei's Equipment.Equip). An Atmo Suit's -6 Athletics became
+			// -12, which floored a walker's ladder speed at 0.30 (Mod 6 canary f).
+			foreach (KMonoBehaviour component in item.GetComponents<KMonoBehaviour>())
+			{
+				component.Spawn();
+			}
 
 			Equippable equippable = item.GetComponent<Equippable>();
 			if (equippable == null)

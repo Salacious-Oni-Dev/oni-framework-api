@@ -54,6 +54,12 @@ namespace OniFramework
 		/// the gas: a handler counts it and puts nothing anywhere. <c>TemperatureK</c> is the gas
 		/// cell's. The cell named is the top liquid cell.</summary>
 		Absorbed = 11,
+
+		/// <summary>NOT a release: an add of <c>chem.solute_mass</c> was refused because the cell
+		/// holds no solvent liquid (<see cref="Chemistry.SetSolvent"/>). The kg never
+		/// entered the cell; <c>Amount</c> is positive and the handler owns all of it. It must NOT
+		/// add it back to the same cell (it would be refused again, every tick).</summary>
+		ReleasedNoSolvent = 12,
 	}
 
 	/// <summary>Who took liquid, and its payload, off the grid. Mirrors

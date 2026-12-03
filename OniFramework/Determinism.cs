@@ -184,9 +184,16 @@ namespace OniFramework
 						+ "game build has moved and the digest would silently never write a row, so "
 						+ "this throws instead. Re-check the member against the current game build.");
 				}
-				harmony.Patch(target,
-					new HarmonyMethod(AccessTools.Method(typeof(Digest), "UnsafeSim200msPrefix")),
-					new HarmonyMethod(AccessTools.Method(typeof(Digest), "UnsafeSim200msPostfix")));
+				// Declared in the patch table.
+				if (!PatchTable.Declare(harmony.Id, typeof(Game), "UnsafeSim200ms", new[] { typeof(float) },
+						PatchKind.Prefix, typeof(Digest), "UnsafeSim200msPrefix")
+					|| !PatchTable.Declare(harmony.Id, typeof(Game), "UnsafeSim200ms", new[] { typeof(float) },
+						PatchKind.Postfix, typeof(Digest), "UnsafeSim200msPostfix"))
+				{
+					throw new InvalidOperationException(
+						"Determinism.Digest.Install could not patch Game.UnsafeSim200ms(float) (see the "
+						+ "patch table's MISSING line); the digest would silently never write a row.");
+				}
 				installed = true;
 			}
 
@@ -832,14 +839,14 @@ namespace OniFramework
 
 			// Every KRandom the game holds past one call (every `KRandom` and `SeededRandom` site in
 			// Assembly-CSharp and -firstpass). Two live in a running colony and both are columns:
-			//   * Util.random: private static, seeded from Environment.TickCount
-			//    , so it differs on every load -> rng_util;
+			//   * Util.random: private static, seeded from Environment.TickCount,
+			// so it differs on every load -> rng_util;
 			//   * GermExposureTracker.rng: a SeededRandom seeded with
 			//     the cycle number at spawn, advanced by every infection it picks -> rng_germ.
 			// The rest are not state: worldgen and POI/geyser configurators build a KRandom from the
 			// world seed and drop it, ColonyDestinationSelectScreen's lives in the front end, and
-			// three draw from a fresh TickCount-seeded KRandom inside one call
-			//. Those
+			// three draw from a fresh TickCount-seeded KRandom inside one call.
+			// Those
 			// three are non-determinism no column can read; it shows only through what they choose
 			// (a printing-pod candidate's traits, orbital decoration), which this digest does not
 			// hash.

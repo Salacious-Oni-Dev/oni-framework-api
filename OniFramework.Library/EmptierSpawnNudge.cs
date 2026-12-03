@@ -51,8 +51,9 @@ namespace OniFramework
 			{
 				return;
 			}
-			harmony.Patch(AccessTools.Method(typeof(BottleEmptier), "OnSpawn"), null,
-				new HarmonyMethod(AccessTools.Method(typeof(EmptierSpawnNudge), nameof(OnSpawnPostfix))));
+			// Declared in the patch table.
+			PatchTable.Declare(harmony.Id, typeof(BottleEmptier), "OnSpawn", null,
+				PatchKind.Postfix, typeof(EmptierSpawnNudge), nameof(OnSpawnPostfix));
 			installed = true;
 		}
 

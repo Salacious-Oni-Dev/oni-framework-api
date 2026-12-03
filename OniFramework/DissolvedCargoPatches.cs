@@ -64,44 +64,69 @@ namespace OniFramework
 		[ThreadStatic] private static float updateMassBefore;
 		[ThreadStatic] private static bool updateWatching;
 
+		// The liquid mass on a tile DURING UpdateConduit comes straight off the flow grid.
+		// ConduitFlow.GetContents is not valid there: it overlays the temperature manager's value
+		// (ConduitFlow.Conduit.GetContents), and for the length of the update pass the live
+		// temperature is the grid's copy. A tile that was empty at the start of the tick and was
+		// filled by a neighbour's UpdateConduit then reads as mass with temperature 0, and the game
+		// logs "unexpected temperature 0" with a stack trace on the worker thread (116 times in
+		// 90 s in one test). The mass is the same number either way.
+		private static readonly AccessTools.FieldRef<ConduitFlow, ConduitFlow.GridNode[]> FlowGrid =
+			AccessTools.FieldRefAccess<ConduitFlow, ConduitFlow.GridNode[]>("grid");
+
 		internal static void Install(Harmony harmony)
 		{
-			Patch(harmony, AccessTools.Method(typeof(ConduitFlow), "UpdateConduit"),
-				"UpdateConduitPrefix", "UpdateConduitPostfix", "ConduitFlow.UpdateConduit");
-			Patch(harmony, AccessTools.Method(typeof(ConduitFlow), "RemoveElement",
-					new[] { typeof(ConduitFlow.Conduit), typeof(float) }),
-				"RemoveElementPrefix", "RemoveElementPostfix", "ConduitFlow.RemoveElement");
-			Patch(harmony, AccessTools.Method(typeof(ConduitFlow), "AddElement"),
-				null, "AddElementPostfix", "ConduitFlow.AddElement");
-			Patch(harmony, AccessTools.Method(typeof(ConduitFlow), "Sim200ms"),
-				null, "Sim200msPostfix", "ConduitFlow.Sim200ms");
-			Patch(harmony, AccessTools.Method(typeof(ConduitDispenser), "Dispense"),
-				"DispensePrefix", "DispensePostfix", "ConduitDispenser.Dispense");
-			Patch(harmony, AccessTools.Method(typeof(ConduitConsumer), "Consume"),
-				"ConsumePrefix", "ConsumePostfix", "ConduitConsumer.Consume");
-			Patch(harmony, AccessTools.Method(typeof(PrimaryElement), "OnSplitFromChunk"),
-				null, "SplitPostfix", "PrimaryElement.OnSplitFromChunk");
-			Patch(harmony, AccessTools.Method(typeof(PrimaryElement), "OnAbsorb"),
-				null, "AbsorbPostfix", "PrimaryElement.OnAbsorb");
-			Patch(harmony, AccessTools.Method(typeof(Storage), "ConsumeAndGetDisease",
-					new[]
-					{
-						typeof(Tag), typeof(float), typeof(float).MakeByRefType(),
-						typeof(Klei.SimUtil.DiseaseInfo).MakeByRefType(),
-						typeof(float).MakeByRefType(), typeof(SimHashes).MakeByRefType(),
-					}),
-				"ConsumeStoragePrefix", "ConsumeStoragePostfix",
-				"Storage.ConsumeAndGetDisease");
-			Patch(harmony, AccessTools.Method(typeof(GeneratedBuildings),
-					"LoadGeneratedBuildings"),
-				null, "AttachToConduitsPostfix", "GeneratedBuildings.LoadGeneratedBuildings");
-			Patch(harmony, AccessTools.Method(typeof(Assets), "AddPrefab"),
-				null, "AttachToItemPrefabPostfix", "Assets.AddPrefab");
+			// Declared in the patch table.
+			// Every row names its argument types: a new Klei overload cannot
+			// silently take a row, and asmdiff --check-table compares the exact signature.
+			Require(PatchTable.Declare(harmony.Id, typeof(ConduitFlow), "UpdateConduit", new[] { typeof(ConduitFlow.Conduit) },
+				PatchKind.Prefix, typeof(DissolvedCargoPatches), "UpdateConduitPrefix"), "ConduitFlow.UpdateConduit");
+			Require(PatchTable.Declare(harmony.Id, typeof(ConduitFlow), "UpdateConduit", new[] { typeof(ConduitFlow.Conduit) },
+				PatchKind.Postfix, typeof(DissolvedCargoPatches), "UpdateConduitPostfix"), "ConduitFlow.UpdateConduit");
+			Require(PatchTable.Declare(harmony.Id, typeof(ConduitFlow), "RemoveElement", new[] { typeof(ConduitFlow.Conduit), typeof(float) },
+				PatchKind.Prefix, typeof(DissolvedCargoPatches), "RemoveElementPrefix"), "ConduitFlow.RemoveElement");
+			Require(PatchTable.Declare(harmony.Id, typeof(ConduitFlow), "RemoveElement", new[] { typeof(ConduitFlow.Conduit), typeof(float) },
+				PatchKind.Postfix, typeof(DissolvedCargoPatches), "RemoveElementPostfix"), "ConduitFlow.RemoveElement");
+			Require(PatchTable.Declare(harmony.Id, typeof(ConduitFlow), "AddElement",
+				new[] { typeof(int), typeof(SimHashes), typeof(float), typeof(float), typeof(byte), typeof(int) },
+				PatchKind.Postfix, typeof(DissolvedCargoPatches), "AddElementPostfix"), "ConduitFlow.AddElement");
+			Require(PatchTable.Declare(harmony.Id, typeof(ConduitFlow), "Sim200ms", new[] { typeof(float) },
+				PatchKind.Postfix, typeof(DissolvedCargoPatches), "Sim200msPostfix"), "ConduitFlow.Sim200ms");
+			Require(PatchTable.Declare(harmony.Id, typeof(ConduitDispenser), "Dispense", new[] { typeof(float) },
+				PatchKind.Prefix, typeof(DissolvedCargoPatches), "DispensePrefix"), "ConduitDispenser.Dispense");
+			Require(PatchTable.Declare(harmony.Id, typeof(ConduitDispenser), "Dispense", new[] { typeof(float) },
+				PatchKind.Postfix, typeof(DissolvedCargoPatches), "DispensePostfix"), "ConduitDispenser.Dispense");
+			Require(PatchTable.Declare(harmony.Id, typeof(ConduitConsumer), "Consume", new[] { typeof(float), typeof(ConduitFlow) },
+				PatchKind.Prefix, typeof(DissolvedCargoPatches), "ConsumePrefix"), "ConduitConsumer.Consume");
+			Require(PatchTable.Declare(harmony.Id, typeof(ConduitConsumer), "Consume", new[] { typeof(float), typeof(ConduitFlow) },
+				PatchKind.Postfix, typeof(DissolvedCargoPatches), "ConsumePostfix"), "ConduitConsumer.Consume");
+			Require(PatchTable.Declare(harmony.Id, typeof(PrimaryElement), "OnSplitFromChunk", new[] { typeof(object) },
+				PatchKind.Postfix, typeof(DissolvedCargoPatches), "SplitPostfix"), "PrimaryElement.OnSplitFromChunk");
+			Require(PatchTable.Declare(harmony.Id, typeof(PrimaryElement), "OnAbsorb", new[] { typeof(object) },
+				PatchKind.Postfix, typeof(DissolvedCargoPatches), "AbsorbPostfix"), "PrimaryElement.OnAbsorb");
+			Require(PatchTable.Declare(harmony.Id, typeof(Storage), "ConsumeAndGetDisease", new[]
+				{
+					typeof(Tag), typeof(float), typeof(float).MakeByRefType(),
+					typeof(Klei.SimUtil.DiseaseInfo).MakeByRefType(),
+					typeof(float).MakeByRefType(), typeof(SimHashes).MakeByRefType(),
+				},
+				PatchKind.Prefix, typeof(DissolvedCargoPatches), "ConsumeStoragePrefix"), "Storage.ConsumeAndGetDisease");
+			Require(PatchTable.Declare(harmony.Id, typeof(Storage), "ConsumeAndGetDisease", new[]
+				{
+					typeof(Tag), typeof(float), typeof(float).MakeByRefType(),
+					typeof(Klei.SimUtil.DiseaseInfo).MakeByRefType(),
+					typeof(float).MakeByRefType(), typeof(SimHashes).MakeByRefType(),
+				},
+				PatchKind.Postfix, typeof(DissolvedCargoPatches), "ConsumeStoragePostfix"), "Storage.ConsumeAndGetDisease");
+			Require(PatchTable.Declare(harmony.Id, typeof(GeneratedBuildings), "LoadGeneratedBuildings",
+				new[] { typeof(System.Collections.Generic.List<Type>) },
+				PatchKind.Postfix, typeof(DissolvedCargoPatches), "AttachToConduitsPostfix"), "GeneratedBuildings.LoadGeneratedBuildings");
+			Require(PatchTable.Declare(harmony.Id, typeof(Assets), "AddPrefab", new[] { typeof(KPrefabID) },
+				PatchKind.Postfix, typeof(DissolvedCargoPatches), "AttachToItemPrefabPostfix"), "Assets.AddPrefab");
 			// The private overload every save path converges on -- manual, autosave and the
 			// retire-colony save all reach it through the public Save(string, ...).
-			Patch(harmony, AccessTools.Method(typeof(SaveLoader), "Save",
-					new[] { typeof(System.IO.BinaryWriter) }),
-				"SavePrefix", null, "SaveLoader.Save(BinaryWriter)");
+			Require(PatchTable.Declare(harmony.Id, typeof(SaveLoader), "Save", new[] { typeof(System.IO.BinaryWriter) },
+				PatchKind.Prefix, typeof(DissolvedCargoPatches), "SavePrefix"), "SaveLoader.Save(BinaryWriter)");
 		}
 
 		// Before a save is written: take every credit the sim has not answered for back off its
@@ -115,22 +140,16 @@ namespace OniFramework
 
 		// A member that has moved would leave the carriage silently never firing, and a silent
 		// carriage loses matter on every pump in the world. Throw instead, the same way
-		// SimExtFrame.Install does.
-		private static void Patch(Harmony harmony, MethodBase target, string prefix, string postfix,
-			string what)
+		// SimExtFrame.Install does. The patch table has already logged the MISSING record.
+		private static void Require(bool declared, string what)
 		{
-			if (target == null)
+			if (!declared)
 			{
 				throw new InvalidOperationException(
-					"DissolvedCargo.Install could not find " + what + ". The game build has moved "
+					"DissolvedCargo.Install could not patch " + what + ". The game build has moved "
 					+ "and the dissolved payload would be dropped without a word, so this throws. "
 					+ "Re-check the member against the current game assembly before shipping.");
 			}
-			harmony.Patch(target,
-				prefix == null ? null
-					: new HarmonyMethod(AccessTools.Method(typeof(DissolvedCargoPatches), prefix)),
-				postfix == null ? null
-					: new HarmonyMethod(AccessTools.Method(typeof(DissolvedCargoPatches), postfix)));
 		}
 
 		// ---- 1. tile to tile, inside a pipe -------------------------------------------------
@@ -155,7 +174,7 @@ namespace OniFramework
 				return;
 			}
 			updateCell = cell;
-			updateMassBefore = __instance.GetContents(cell).mass;
+			updateMassBefore = FlowGrid(__instance)[cell].contents.mass;
 			updateWatching = updateMassBefore > 0f;
 		}
 
@@ -167,7 +186,7 @@ namespace OniFramework
 				return;
 			}
 			updateWatching = false;
-			float after = __instance.GetContents(updateCell).mass;
+			float after = FlowGrid(__instance)[updateCell].contents.mass;
 			float moved = updateMassBefore - after;
 			if (!(moved > 0f))
 			{

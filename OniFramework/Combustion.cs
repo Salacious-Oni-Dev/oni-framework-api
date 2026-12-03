@@ -11,9 +11,16 @@ namespace OniFramework
 	/// into, how much soot a starved burn leaves -- is DERIVED from these numbers, so a row cannot
 	/// describe a burn that creates or destroys matter.
 	///
-	/// The composition is an ultimate analysis by mass: carbon, hydrogen, oxygen, and everything
-	/// else as <see cref="Ash"/>. Minor elements (nitrogen, sulphur) are folded into the ash by the
-	/// row's author; the four fractions must sum to 1 within 0.01, and are normalised to exactly 1.
+	/// The composition is an ultimate analysis by mass: carbon, hydrogen, oxygen, sulfur, and
+	/// everything else as <see cref="Ash"/>. Sulfur burns only on a row that names the element it
+	/// leaves as (<see cref="SulfurProduct"/>, sulfur dioxide); a row without one folds its sulfur,
+	/// like its nitrogen, into the ash. The fractions must sum to 1 within 0.01, and are normalised
+	/// to exactly 1.
+	///
+	/// A row burns its fuel with ONE oxidiser (<see cref="Oxidiser"/>), as Stationeers keys its
+	/// table by the pair (<c>Combustion.Data[FuelIndex, OxidiserIndex]</c>). Oxygen is the default
+	/// and the only one the composition model was written for. Another oxidiser (chlorine) burns HYDROGEN only, at <see cref="OxidiserPerHydrogen"/> kg per kg,
+	/// into <see cref="HydrogenProduct"/>; such a row has no carbon, oxygen or sulfur.
 	/// </summary>
 	public sealed class CombustionFuel
 	{
@@ -28,6 +35,12 @@ namespace OniFramework
 
 		/// <summary>Mass fraction of oxygen already bound in the fuel.</summary>
 		public readonly float Oxygen;
+
+		/// <summary>
+		/// Mass fraction of sulfur that burns to <see cref="SulfurProduct"/> (S + O2 -> SO2).
+		/// 0 when the row has no sulfur.
+		/// </summary>
+		public readonly float Sulfur;
 
 		/// <summary>Mass fraction that does not burn. Leaves as the ash particulate lane.</summary>
 		public readonly float Ash;
@@ -52,22 +65,63 @@ namespace OniFramework
 		/// </summary>
 		public readonly SimHashes HydrogenProduct;
 
+		/// <summary>
+		/// The element the fuel's sulfur leaves as, oxidised: sulfur dioxide, which the framework
+		/// does not ship, so the row's author names the element a content mod registered. Read
+		/// only when <see cref="Sulfur"/> is above 0. Mass is the sulfur plus the oxygen it took,
+		/// 64.0588 / 32.06 of the sulfur.
+		/// </summary>
+		public readonly SimHashes SulfurProduct;
+
+		/// <summary>
+		/// The oxidiser this row burns with: <see cref="SimHashes.Oxygen"/> for every row built by
+		/// the oxygen constructors.
+		/// </summary>
+		public readonly SimHashes Oxidiser;
+
+		/// <summary>
+		/// Kilograms of <see cref="Oxidiser"/> a kilogram of the fuel's hydrogen takes: 8 for
+		/// oxygen (H2O, the 8 every combustion text uses), 70.906 / 2.016 for chlorine (HCl).
+		/// The hydrogen product's mass is the hydrogen plus this.
+		/// </summary>
+		public readonly float OxidiserPerHydrogen;
+
 		/// <summary>Where the numbers come from, for the reader of a row; not interpreted.</summary>
 		public readonly string Source;
 
 		public CombustionFuel(SimHashes fuel, float carbon, float hydrogen, float oxygen, float ash,
 			float heatingValueJPerKg, float cleanSootFraction = 0f,
 			SimHashes hydrogenProduct = SimHashes.Steam, string source = null)
+			: this(fuel, carbon, hydrogen, oxygen, 0f, ash, heatingValueJPerKg, fuel,
+				cleanSootFraction, hydrogenProduct, source)
 		{
-			if (!(carbon >= 0f) || !(hydrogen >= 0f) || !(oxygen >= 0f) || !(ash >= 0f))
+		}
+
+		/// <summary>
+		/// A row with a sulfur fraction. <paramref name="sulfurProduct"/> must
+		/// name the element the sulfur leaves as when <paramref name="sulfur"/> is above 0; the
+		/// fuel's own id there is refused, since a burn cannot make more of its fuel.
+		/// </summary>
+		public CombustionFuel(SimHashes fuel, float carbon, float hydrogen, float oxygen,
+			float sulfur, float ash, float heatingValueJPerKg, SimHashes sulfurProduct,
+			float cleanSootFraction = 0f, SimHashes hydrogenProduct = SimHashes.Steam,
+			string source = null)
+		{
+			if (!(carbon >= 0f) || !(hydrogen >= 0f) || !(oxygen >= 0f) || !(sulfur >= 0f)
+				|| !(ash >= 0f))
 			{
 				throw new ArgumentException("composition fractions must be finite and >= 0");
 			}
-			float sum = carbon + hydrogen + oxygen + ash;
+			float sum = carbon + hydrogen + oxygen + sulfur + ash;
 			if (Mathf.Abs(sum - 1f) > 0.01f)
 			{
 				throw new ArgumentException("composition of " + fuel + " sums to " + sum
 					+ ", not 1 (fold minor elements into ash)");
+			}
+			if (sulfur > 0f && sulfurProduct == fuel)
+			{
+				throw new ArgumentException("composition of " + fuel + " has sulfur but no "
+					+ "sulfur product (name the sulfur dioxide element)");
 			}
 			if (!(heatingValueJPerKg >= 0f) || float.IsInfinity(heatingValueJPerKg))
 			{
@@ -77,10 +131,59 @@ namespace OniFramework
 			Carbon = carbon / sum;
 			Hydrogen = hydrogen / sum;
 			Oxygen = oxygen / sum;
+			Sulfur = sulfur / sum;
 			Ash = ash / sum;
 			HeatingValueJPerKg = heatingValueJPerKg;
 			CleanSootFraction = Mathf.Clamp01(cleanSootFraction);
 			HydrogenProduct = hydrogenProduct;
+			SulfurProduct = sulfurProduct;
+			Oxidiser = SimHashes.Oxygen;
+			OxidiserPerHydrogen = 8f;
+			Source = source;
+		}
+
+		/// <summary>
+		/// A row that burns <paramref name="fuel"/>'s hydrogen with an oxidiser other than oxygen:
+		/// H2 + Cl2 -> 2 HCl is <c>(Hydrogen, ChlorineGas, 70.906 / 2.016,
+		/// HCl gas, 91.58 MJ/kg)</c>. The fuel is hydrogen plus <paramref name="ash"/>; nothing else
+		/// burns with a non-oxygen oxidiser here. <paramref name="heatingValueJPerKg"/> is per kg
+		/// of FUEL. Refused: oxygen as the oxidiser (use the composition constructors), the fuel or
+		/// the oxidiser as the product, and a ratio that is not finite and positive.
+		/// </summary>
+		public CombustionFuel(SimHashes fuel, SimHashes oxidiser, float oxidiserPerHydrogen,
+			SimHashes hydrogenProduct, float heatingValueJPerKg, float ash = 0f,
+			string source = null)
+		{
+			if (oxidiser == SimHashes.Oxygen)
+			{
+				throw new ArgumentException("an oxygen row of " + fuel + " is built from its "
+					+ "composition; this constructor is for another oxidiser");
+			}
+			if (oxidiser == fuel || hydrogenProduct == fuel || hydrogenProduct == oxidiser)
+			{
+				throw new ArgumentException("fuel, oxidiser and product of " + fuel
+					+ " must be three different elements");
+			}
+			if (!(oxidiserPerHydrogen > 0f) || float.IsInfinity(oxidiserPerHydrogen))
+			{
+				throw new ArgumentException("oxidiser per kg of hydrogen must be finite and > 0");
+			}
+			if (!(ash >= 0f) || ash >= 1f)
+			{
+				throw new ArgumentException("ash must be >= 0 and below 1");
+			}
+			if (!(heatingValueJPerKg >= 0f) || float.IsInfinity(heatingValueJPerKg))
+			{
+				throw new ArgumentException("heating value must be finite and >= 0");
+			}
+			Fuel = fuel;
+			Hydrogen = 1f - ash;
+			Ash = ash;
+			HeatingValueJPerKg = heatingValueJPerKg;
+			HydrogenProduct = hydrogenProduct;
+			SulfurProduct = fuel;
+			Oxidiser = oxidiser;
+			OxidiserPerHydrogen = oxidiserPerHydrogen;
 			Source = source;
 		}
 	}
@@ -100,7 +203,8 @@ namespace OniFramework
 
 	/// <summary>
 	/// What a burn did. Mass closes exactly: <c>FuelKg + OxygenUsedKg</c> equals the products
-	/// plus <see cref="SootKg"/> plus <see cref="AshKg"/>, to float rounding.
+	/// plus <see cref="SootKg"/> plus <see cref="AshKg"/>, to float rounding. The "oxygen" fields
+	/// are the row's <see cref="Oxidiser"/>.
 	/// </summary>
 	public struct BurnResult
 	{
@@ -116,6 +220,10 @@ namespace OniFramework
 
 		/// <summary>Free oxygen the burn wanted for a complete burn of <see cref="FuelKg"/>.</summary>
 		public float OxygenNeededKg;
+
+		/// <summary>The oxidiser the burn used and wanted: the row's
+		/// <see cref="CombustionFuel.Oxidiser"/>.</summary>
+		public SimHashes Oxidiser;
 
 		/// <summary>The gases it made: carbon dioxide, the hydrogen product, and any surplus fuel
 		/// oxygen. Zero-mass entries are left out.</summary>
@@ -218,8 +326,12 @@ namespace OniFramework
 	/// less than <see cref="MinOxygenRatio"/> of what it needs, or not enough to burn its hydrogen,
 	/// the fire is out: nothing burns, nothing is used.
 	///
-	/// Oxygen is the only oxidiser: ONI has no nitrous oxide or ozone. Nothing here ignites on its
-	/// own -- a burn happens where code calls it; world fires are a later slice.
+	/// <b>OXIDISERS</b>. A row names its oxidiser, and the table is keyed by
+	/// fuel AND oxidiser, Stationeers' shape (<c>Combustion.Data[FuelIndex, OxidiserIndex]</c>).
+	/// The overloads without an oxidiser mean oxygen. ONI has no nitrous oxide or ozone; the one
+	/// other oxidiser is chlorine burning hydrogen to HCl. Nothing here
+	/// ignites on its own: <see cref="Ignition"/> decides when a fuel in the world burns, and with
+	/// which oxidiser.
 	/// </summary>
 	public static class Combustion
 	{
@@ -227,8 +339,23 @@ namespace OniFramework
 		/// What a kilogram of soot that did not burn takes away from a burn's heat.</summary>
 		public const float CarbonHeatingValueJPerKg = 32.76e6f;
 
+		/// <summary>
+		/// Heat of S + O2 -> SO2 per kg of sulfur: 296.8 kJ/mol (CRC, dfH of SO2(g)) over
+		/// 32.06 g/mol. What a starved burn's unburned sulfur keeps back, as
+		/// <see cref="CarbonHeatingValueJPerKg"/> does for soot.
+		/// </summary>
+		public const float SulfurHeatingValueJPerKg = 9.2576e6f;
+
+		/// <summary>Oxygen per kg of sulfur burned to SO2: 31.9988 / 32.06.</summary>
+		private const double OxygenPerSulfur = 31.9988 / 32.06;
+
+		// Oxygen rows by fuel; every other oxidiser's rows by (fuel, oxidiser).
 		private static readonly Dictionary<SimHashes, CombustionFuel> fuels =
 			new Dictionary<SimHashes, CombustionFuel>();
+		private static readonly Dictionary<long, CombustionFuel> otherRows =
+			new Dictionary<long, CombustionFuel>();
+		private static readonly Dictionary<SimHashes, double> oxidiserUsedKg =
+			new Dictionary<SimHashes, double>();
 
 		private static float energyScale = 1f;
 		private static float minOxygenRatio = 0.5f;
@@ -314,14 +441,24 @@ namespace OniFramework
 			return Grid.IsValidCell(cell) && Grid.IsLiquid(cell) && Grid.Mass[cell] >= drownKg;
 		}
 
-		/// <summary>Every registered fuel.</summary>
+		/// <summary>Every registered row, oxygen rows first.</summary>
 		public static IEnumerable<CombustionFuel> Fuels
 		{
-			get { return fuels.Values; }
+			get
+			{
+				foreach (CombustionFuel row in fuels.Values)
+				{
+					yield return row;
+				}
+				foreach (CombustionFuel row in otherRows.Values)
+				{
+					yield return row;
+				}
+			}
 		}
 
 		/// <summary>
-		/// Add or replace a fuel's row. The last registration for an element wins, so a mod can
+		/// Add or replace a row. The last registration for a fuel and oxidiser wins, so a mod can
 		/// rebalance a row another mod shipped; it is logged when that happens.
 		/// </summary>
 		public static void Register(CombustionFuel fuel)
@@ -330,25 +467,76 @@ namespace OniFramework
 			{
 				return;
 			}
-			if (fuels.ContainsKey(fuel.Fuel))
+			if (fuel.Oxidiser == SimHashes.Oxygen)
 			{
-				FrameworkLog.Info("Combustion: row for " + fuel.Fuel + " replaced");
+				if (fuels.ContainsKey(fuel.Fuel))
+				{
+					FrameworkLog.Info("Combustion: row for " + fuel.Fuel + " replaced");
+				}
+				fuels[fuel.Fuel] = fuel;
+				return;
 			}
-			fuels[fuel.Fuel] = fuel;
+			long key = Key(fuel.Fuel, fuel.Oxidiser);
+			if (otherRows.ContainsKey(key))
+			{
+				FrameworkLog.Info("Combustion: row for " + fuel.Fuel + " with " + fuel.Oxidiser
+					+ " replaced");
+			}
+			otherRows[key] = fuel;
 		}
 
-		/// <summary>The row for <paramref name="element"/>, if one is registered.</summary>
+		/// <summary>The OXYGEN row for <paramref name="element"/>, if one is registered.</summary>
 		public static bool TryGet(SimHashes element, out CombustionFuel fuel)
 		{
 			return fuels.TryGetValue(element, out fuel);
+		}
+
+		/// <summary>The row burning <paramref name="element"/> with <paramref name="oxidiser"/>,
+		/// if one is registered.</summary>
+		public static bool TryGet(SimHashes element, SimHashes oxidiser, out CombustionFuel fuel)
+		{
+			if (oxidiser == SimHashes.Oxygen)
+			{
+				return fuels.TryGetValue(element, out fuel);
+			}
+			return otherRows.TryGetValue(Key(element, oxidiser), out fuel);
+		}
+
+		// Whether the element burns with any oxidiser: what makes it a fuel to Ignition.
+		internal static bool IsFuel(SimHashes element)
+		{
+			if (fuels.ContainsKey(element))
+			{
+				return true;
+			}
+			foreach (CombustionFuel row in otherRows.Values)
+			{
+				if (row.Fuel == element)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		private static long Key(SimHashes fuel, SimHashes oxidiser)
+		{
+			return ((long)(uint)fuel << 32) | (uint)oxidiser;
 		}
 
 		/// <summary>Free oxygen a complete burn of <paramref name="kg"/> of
 		/// <paramref name="fuel"/> needs, kg. 0 for a fuel with no row.</summary>
 		public static float OxygenNeededKg(SimHashes fuel, float kg)
 		{
+			return OxidiserNeededKg(fuel, SimHashes.Oxygen, kg);
+		}
+
+		/// <summary>Free <paramref name="oxidiser"/> a complete burn of <paramref name="kg"/> of
+		/// <paramref name="fuel"/> needs, kg. 0 for a pair with no row.</summary>
+		public static float OxidiserNeededKg(SimHashes fuel, SimHashes oxidiser, float kg)
+		{
 			CombustionFuel row;
-			if (!fuels.TryGetValue(fuel, out row) || !(kg > 0f))
+			if (!TryGet(fuel, oxidiser, out row) || !(kg > 0f))
 			{
 				return 0f;
 			}
@@ -385,6 +573,7 @@ namespace OniFramework
 			double c = row.Carbon * (double)kg;
 			double h = row.Hydrogen * (double)kg;
 			double fuelO = row.Oxygen * (double)kg;
+			double sulfur = row.Sulfur * (double)kg;
 			double ash = row.Ash * (double)kg;
 			double cleanSoot = c * row.CleanSootFraction;
 			double burnable = c - cleanSoot;
@@ -393,27 +582,36 @@ namespace OniFramework
 			// combustion text uses is close enough and keeps the products' masses exact against
 			// each other, since what is not O is H by construction). CO2 is 32/12 kg of O per kg
 			// of C.
-			double oForH = 8.0 * h;
+			double perH = row.OxidiserPerHydrogen;
+			double oForH = perH * h;
+			double oForS = sulfur * OxygenPerSulfur;
 			double oForC = burnable * 32.0 / 12.0;
-			double need = Math.Max(0.0, oForH + oForC - fuelO);
+			double need = Math.Max(0.0, oForH + oForS + oForC - fuelO);
 			double used = Math.Min(offered, need);
 
 			if (need > 0.0 && used < minOxygenRatio * need)
 			{
-				return Out((float)need);
+				return Out((float)need, row.Oxidiser);
 			}
 			double pool = fuelO + used;
 			if (pool < oForH)
 			{
 				// Not even the hydrogen burns: no flame. Only reachable with a very low ratio.
-				return Out((float)need);
+				return Out((float)need, row.Oxidiser);
 			}
 
-			double carbonBurned = Math.Min(burnable, (pool - oForH) * 12.0 / 32.0);
-			double surplusO = Math.Max(0.0, pool - oForH - carbonBurned * 32.0 / 12.0);
+			// Sulfur takes its oxygen after the hydrogen and before the carbon: it burns readily,
+			// and a starved sulfur flame leaves its sulfur, not soot. What does not burn joins the
+			// ash, so the mass still closes.
+			double sulfurBurned = Math.Min(sulfur, (pool - oForH) / OxygenPerSulfur);
+			double oLeft = pool - oForH - sulfurBurned * OxygenPerSulfur;
+			double carbonBurned = Math.Min(burnable, Math.Max(0.0, oLeft) * 12.0 / 32.0);
+			double surplusO = Math.Max(0.0, oLeft - carbonBurned * 32.0 / 12.0);
 			double soot = cleanSoot + (burnable - carbonBurned);
+			double sulfurLeft = sulfur - sulfurBurned;
+			ash += sulfurLeft;
 
-			var products = new List<CombustionProduct>(3);
+			var products = new List<CombustionProduct>(4);
 			if (carbonBurned > 0.0)
 			{
 				products.Add(new CombustionProduct(SimHashes.CarbonDioxide,
@@ -421,15 +619,21 @@ namespace OniFramework
 			}
 			if (h > 0.0)
 			{
-				products.Add(new CombustionProduct(row.HydrogenProduct, (float)(9.0 * h)));
+				products.Add(new CombustionProduct(row.HydrogenProduct, (float)((1.0 + perH) * h)));
+			}
+			if (sulfurBurned > 0.0)
+			{
+				products.Add(new CombustionProduct(row.SulfurProduct,
+					(float)(sulfurBurned * (1.0 + OxygenPerSulfur))));
 			}
 			if (surplusO > 0.0)
 			{
-				products.Add(new CombustionProduct(SimHashes.Oxygen, (float)surplusO));
+				products.Add(new CombustionProduct(row.Oxidiser, (float)surplusO));
 			}
 
 			double heat = Math.Max(0.0, row.HeatingValueJPerKg * (double)kg
-				- soot * CarbonHeatingValueJPerKg) * energyScale;
+				- soot * CarbonHeatingValueJPerKg
+				- sulfurLeft * SulfurHeatingValueJPerKg) * energyScale;
 
 			return new BurnResult
 			{
@@ -437,6 +641,7 @@ namespace OniFramework
 				FuelKg = kg,
 				OxygenUsedKg = (float)used,
 				OxygenNeededKg = (float)need,
+				Oxidiser = row.Oxidiser,
 				Products = products.ToArray(),
 				SootKg = (float)soot,
 				AshKg = (float)ash,
@@ -445,12 +650,13 @@ namespace OniFramework
 			};
 		}
 
-		private static BurnResult Out(float need)
+		private static BurnResult Out(float need, SimHashes oxidiser = SimHashes.Oxygen)
 		{
 			return new BurnResult
 			{
 				Extinguished = true,
 				OxygenNeededKg = need,
+				Oxidiser = oxidiser,
 				Products = new CombustionProduct[0],
 				CleanBurn = 0f,
 			};
@@ -459,7 +665,8 @@ namespace OniFramework
 		private static double NeedPerKg(CombustionFuel row)
 		{
 			double burnable = row.Carbon * (1.0 - row.CleanSootFraction);
-			return Math.Max(0.0, 8.0 * row.Hydrogen + burnable * 32.0 / 12.0 - row.Oxygen);
+			return Math.Max(0.0, row.OxidiserPerHydrogen * (double)row.Hydrogen + row.Sulfur * OxygenPerSulfur
+				+ burnable * 32.0 / 12.0 - row.Oxygen);
 		}
 
 		// ------------------------------------------------------------------ in the world
@@ -467,8 +674,18 @@ namespace OniFramework
 		/// <summary>Totals over every <see cref="BurnAt"/> since load, for a rig's ledger.</summary>
 		public static double FuelBurnedKg { get; private set; }
 
-		/// <summary>Oxygen drawn out of the world by <see cref="BurnAt"/> and used, kg.</summary>
+		/// <summary>Oxidiser drawn out of the world by <see cref="BurnAt"/> and used, kg: every
+		/// oxidiser, so a ledger's <c>ProductsKg + ParticulateKg - FuelBurnedKg - OxygenUsedKg</c>
+		/// still closes with a chlorine burn in it; <see cref="OxidiserUsedKg(SimHashes)"/> splits it.</summary>
 		public static double OxygenUsedKg { get; private set; }
+
+		/// <summary><paramref name="oxidiser"/> drawn out of the world by <see cref="BurnAt"/>
+		/// and used since load or <see cref="ResetTotals"/>, kg.</summary>
+		public static double OxidiserUsedKg(SimHashes oxidiser)
+		{
+			double kg;
+			return oxidiserUsedKg.TryGetValue(oxidiser, out kg) ? kg : 0.0;
+		}
 
 		/// <summary>Gas products put into the world by <see cref="BurnAt"/>, kg.</summary>
 		public static double ProductsKg { get; private set; }
@@ -482,8 +699,21 @@ namespace OniFramework
 		/// <summary>Heat <see cref="BurnAt"/> could not deliver under the sim's temperature
 		/// ceiling, J. Any non-zero value is energy lost and a balance problem to fix. Signed from
 		/// 0.83: an entrained share sent to a cell far colder than the rest is held at 1 K, and the
-		/// heat that adds is booked here as a negative amount (not expected in practice).</summary>
+		/// heat that adds is booked here as a negative amount (not expected in practice). From fw
+		/// 0.164 the part of a share over the ceiling is paid to its receiving cell instead (see
+		/// <see cref="SpreadHeatJ"/>), so this holds only what no cell could be paid: a SimDLL
+		/// without <c>kModifyMixtureCellEnergy</c>, or a non-finite amount.</summary>
 		public static double ClampedHeatJ { get; private set; }
+
+		/// <summary>Heat that a burn's products
+		/// could not carry under the sim's 10000 K ceiling, J, paid instead to the cell each share
+		/// landed in by <see cref="GasMixtureFacade.ModifyCellEnergy"/>. Not lost: that cell's gas
+		/// mixes it at the cell's own heat capacity, products included, since the message drains
+		/// after the share's ModifyCell. Signed, as <see cref="ClampedHeatJ"/>: a share
+		/// held up at the 1 K floor takes its added heat back out of the cell as a negative amount.
+		/// A methane flame at scale 0.5 makes CO2 alone at about 10.7 kK; clamping the products
+		/// instead of spreading the heat would delete about 29.7 MJ.</summary>
+		public static double SpreadHeatJ { get; private set; }
 
 		/// <summary>Particulate <see cref="BurnAt"/> could not send because
 		/// <see cref="Particulate.Available"/> is false, kg. Matter lost; never silent.</summary>
@@ -541,8 +771,10 @@ namespace OniFramework
 		public static double BoilHeatJ { get; private set; }
 
 		/// <summary>Heat planned for boiling that the sim's answer did not use, J, returned to the
-		/// steam's cell with <c>SimMessages.ModifyEnergy</c> so none is lost. Signed: negative when
-		/// the liquid was colder than the published grid said.</summary>
+		/// steam's cell with <c>GasMixtureFacade.ModifyCellEnergy</c> (the vanilla
+		/// <c>SimMessages.ModifyEnergy</c> is refused by a promoted cell) so none is lost.
+		/// A refund that cannot be sent is booked in <see cref="ClampedHeatJ"/> instead. Signed:
+		/// negative when the liquid was colder than the published grid said.</summary>
 		public static double BoilRefundJ { get; private set; }
 
 		/// <summary>Burns over a liquid that boils into a gas PLUS an ore (polluted water, brine).
@@ -678,8 +910,21 @@ namespace OniFramework
 		public static bool BurnAt(int cell, SimHashes fuel, float fuelKg, float fuelTemperatureK,
 			byte oxygenRadius, Action<BurnResult> done)
 		{
+			return BurnAt(cell, fuel, SimHashes.Oxygen, fuelKg, fuelTemperatureK, oxygenRadius,
+				done);
+		}
+
+		/// <summary>
+		/// <see cref="BurnAt(int, SimHashes, float, float, byte, Action{BurnResult})"/> with
+		/// <paramref name="oxidiser"/> in place of oxygen: the row for the pair is used, the
+		/// oxidiser is what is drawn, and what is not used goes back as that element. Returns
+		/// false for a pair with no row.
+		/// </summary>
+		public static bool BurnAt(int cell, SimHashes fuel, SimHashes oxidiser, float fuelKg,
+			float fuelTemperatureK, byte oxygenRadius, Action<BurnResult> done)
+		{
 			CombustionFuel row;
-			if (!installed || !fuels.TryGetValue(fuel, out row) || !(fuelKg > 0f)
+			if (!installed || !TryGet(fuel, oxidiser, out row) || !(fuelKg > 0f)
 				|| float.IsInfinity(fuelKg) || !Grid.IsValidCell(cell) || Game.Instance == null)
 			{
 				return false;
@@ -696,7 +941,7 @@ namespace OniFramework
 			if (IsDrowned(cell))
 			{
 				// Nothing to draw for a fire under water. The caller's "went out" path runs now.
-				Deliver(burn, DrownedResult(need));
+				Deliver(burn, DrownedResult(need, row.Oxidiser));
 				return true;
 			}
 			if (!(need > 0f))
@@ -712,7 +957,7 @@ namespace OniFramework
 			var handle = Game.Instance.massConsumedCallbackManager.Add(consumedCallback, null,
 				"Combustion");
 			pending[handle.index] = burn;
-			SimMessages.ConsumeMass(cell, SimHashes.Oxygen, need,
+			SimMessages.ConsumeMass(cell, row.Oxidiser, need,
 				oxygenRadius > 0 ? oxygenRadius : (byte)1, handle.index);
 			return true;
 		}
@@ -738,10 +983,11 @@ namespace OniFramework
 				// The second look: the cell flooded while the draw was in flight (the cells a
 				// burn's steam condenses into change inside exactly that frame). Nothing burns; all
 				// the oxygen goes back.
-				BurnResult drowned = DrownedResult((float)NeedPerKg(burn.Row) * burn.FuelKg);
+				BurnResult drowned = DrownedResult((float)NeedPerKg(burn.Row) * burn.FuelKg,
+					burn.Row.Oxidiser);
 				if (drawnKg > 0f)
 				{
-					SimMessages.AddRemoveSubstance(OpenCell(cell, 0), SimHashes.Oxygen,
+					SimMessages.AddRemoveSubstance(OpenCell(cell, 0), burn.Row.Oxidiser,
 						CellEventLogger.Instance.ExhaustSimUpdate, drawnKg, drawnTemperatureK,
 						byte.MaxValue, 0);
 				}
@@ -754,7 +1000,7 @@ namespace OniFramework
 			float unused = drawnKg - r.OxygenUsedKg;
 			if (unused > 0f)
 			{
-				SimMessages.AddRemoveSubstance(OpenCell(cell, 0), SimHashes.Oxygen,
+				SimMessages.AddRemoveSubstance(OpenCell(cell, 0), burn.Row.Oxidiser,
 					CellEventLogger.Instance.ExhaustSimUpdate, unused, drawnTemperatureK,
 					byte.MaxValue, 0);
 			}
@@ -769,7 +1015,7 @@ namespace OniFramework
 				double inKJ = r.HeatJ / 1000.0
 					+ Math.Max(0f, burn.FuelKg - particulate) * HeatCapacity(burn.Row.Fuel)
 						* burn.FuelTemperatureK
-					+ r.OxygenUsedKg * HeatCapacity(SimHashes.Oxygen) * drawnTemperatureK;
+					+ r.OxygenUsedKg * HeatCapacity(burn.Row.Oxidiser) * drawnTemperatureK;
 				// The heat released boils the burn cell's own puddle first. Only the released
 				// heat is offered, never the sensible heat of what went in, which stays with the
 				// products. What it costs leaves the products' energy here and arrives as steam
@@ -785,14 +1031,11 @@ namespace OniFramework
 					capacity += p.Kg * HeatCapacity(p.Element);
 				}
 				double t = capacity > 0.0 ? inKJ / capacity : drawnTemperatureK;
+				// t stays whole. The gas is sent at most at the ceiling and the rest of its
+				// heat paid to the cell it lands in (PayOverCeiling), here for products placed whole
+				// and per share in Entrain, which takes the unclamped t so the mix is weighed right.
 				double ceiling = global::Sim.MaxTemperature - 1.0;
-				if (t > ceiling)
-				{
-					r.ClampedHeatJ = (t - ceiling) * capacity * 1000.0;
-					ClampedHeatJ += r.ClampedHeatJ;
-					t = ceiling;
-				}
-				r.ProductTemperatureK = (float)t;
+				r.ProductTemperatureK = (float)Math.Min(t, ceiling);
 
 				int shared = 0;
 				if (entrainDepth > 0 && capacity > 0.0
@@ -809,9 +1052,15 @@ namespace OniFramework
 				{
 					for (int i = 0; i < r.Products.Length; i++)
 					{
-						SimMessages.AddRemoveSubstance(OpenCell(cell, i), r.Products[i].Element,
+						int target = OpenCell(cell, i);
+						SimMessages.AddRemoveSubstance(target, r.Products[i].Element,
 							CellEventLogger.Instance.ExhaustSimUpdate, r.Products[i].Kg,
 							r.ProductTemperatureK, byte.MaxValue, 0);
+						if (t > ceiling)
+						{
+							PayOverCeiling(target, ref r, (t - ceiling) * r.Products[i].Kg
+								* HeatCapacity(r.Products[i].Element));
+						}
 						ProductsKg += r.Products[i].Kg;
 					}
 				}
@@ -865,6 +1114,9 @@ namespace OniFramework
 
 				FuelBurnedKg += r.FuelKg;
 				OxygenUsedKg += r.OxygenUsedKg;
+				double usedSoFar;
+				oxidiserUsedKg.TryGetValue(burn.Row.Oxidiser, out usedSoFar);
+				oxidiserUsedKg[burn.Row.Oxidiser] = usedSoFar + r.OxygenUsedKg;
 				HeatJ += r.HeatJ;
 			}
 
@@ -908,9 +1160,9 @@ namespace OniFramework
 			}
 		}
 
-		private static BurnResult DrownedResult(float need)
+		private static BurnResult DrownedResult(float need, SimHashes oxidiser)
 		{
-			BurnResult r = Out(need);
+			BurnResult r = Out(need, oxidiser);
 			r.Drowned = true;
 			return r;
 		}
@@ -1019,14 +1271,24 @@ namespace OniFramework
 			double refundKJ = boil.PlanKg * boil.CostKJPerKg - spentKJ;
 			if (refundKJ != 0.0)
 			{
-				SimMessages.ModifyEnergy(target, (float)refundKJ, BoilEnergyCeilingK,
-					SimMessages.EnergySourceID.Burner);
-				BoilRefundJ += refundKJ * 1000.0;
+				// The mixture-aware message, as PayOverCeiling's. The vanilla
+				// SimMessages.ModifyEnergy heats the PhaseEntry element alone: on a promoted gas cell
+				// that is vacuum, so the sim refused the whole refund and deleted it (DeliverCellEnergy,
+				// buildings.h:663, booked as cell_energy_refused; gas-leak runs-20261120-234412 is the
+				// first run that boiled), and on a film cell it heated the shared temperature with the
+				// film's heat capacity alone. This one weighs the whole cell, mixture slots and film
+				// together, and hands what the cell cannot take to its gas neighbours or its carry.
+				// Booked as clamped only when it cannot be sent.
+				if (GasMixtureFacade.ModifyCellEnergy(target, (float)refundKJ))
+				{
+					BoilRefundJ += refundKJ * 1000.0;
+				}
+				else
+				{
+					ClampedHeatJ += refundKJ * 1000.0;
+				}
 			}
 		}
-
-		// The ModifyEnergy ceiling for a boil's refund: the sim's own, so it never clamps one.
-		private const float BoilEnergyCeilingK = 10000f;
 
 		private static void OnBound()
 		{
@@ -1069,10 +1331,12 @@ namespace OniFramework
 		{
 			FuelBurnedKg = 0.0;
 			OxygenUsedKg = 0.0;
+			oxidiserUsedKg.Clear();
 			ProductsKg = 0.0;
 			ParticulateKg = 0.0;
 			HeatJ = 0.0;
 			ClampedHeatJ = 0.0;
+			SpreadHeatJ = 0.0;
 			UnsentParticulateKg = 0.0;
 			ExhaustRedirected = 0;
 			ExhaustBlocked = 0;
@@ -1105,6 +1369,7 @@ namespace OniFramework
 		private static readonly double[] mixCapacity = new double[floodCells.Length];
 		private static readonly double[] mixTemperature = new double[floodCells.Length];
 		private static readonly double[] mixWeight = new double[floodCells.Length];
+		private static readonly double[] mixOverKJ = new double[floodCells.Length];
 		private static readonly ushort[] compSpecies = new ushort[GasMixtureFacade.MaxSpeciesPerCell];
 		private static readonly float[] compKg = new float[GasMixtureFacade.MaxSpeciesPerCell];
 
@@ -1124,10 +1389,11 @@ namespace OniFramework
 		// this is the one-mixture formula exactly (T_mix = (sum C_i T_i + E) / (C + P)); written
 		// against each cell's own temperature, that single T_mix would send a hot cell gas below
 		// its own temperature (below 0 K beside a cold one), so this keeps E-2's one rise, which
-		// is what the ruling asks for ("each receiving cell rises by the SAME temperature").
+		// is the design rule ("each receiving cell rises by the SAME temperature").
 		//
-		// E-3a: the heat rides with the mass. A share sent at T_send > the ceiling is clamped and
-		// the excess booked in ClampedHeatJ, as for t itself. Returns the cells used (0: no gas in
+		// The heat rides with the mass. A share sent at T_send > the ceiling goes at the
+		// ceiling and the excess is paid to its cell (PayOverCeiling), one payment per
+		// cell after all its shares. Returns the cells used (0: no gas in
 		// reach, so the caller places the products whole and counts EntrainVacuumSends).
 		private static int Entrain(int cell, ref BurnResult r, double t, double capacity)
 		{
@@ -1179,6 +1445,10 @@ namespace OniFramework
 			r.EntrainedCells = n;
 
 			double ceiling = global::Sim.MaxTemperature - 1.0;
+			for (int k = 0; k < n; k++)
+			{
+				mixOverKJ[k] = 0.0;
+			}
 			foreach (CombustionProduct p in r.Products)
 			{
 				double left = p.Kg;
@@ -1196,10 +1466,8 @@ namespace OniFramework
 					if (sent != send)
 					{
 						// Heat the share could not carry: positive over the ceiling, negative (heat
-						// added) under the 1 K floor. Either way booked, never silent.
-						double lostJ = (send - sent) * kg * HeatCapacity(p.Element) * 1000.0;
-						r.ClampedHeatJ += lostJ;
-						ClampedHeatJ += lostJ;
+						// added) under the 1 K floor. Paid to (or taken from) the same cell below.
+						mixOverKJ[k] += (send - sent) * kg * HeatCapacity(p.Element);
 					}
 					SimMessages.AddRemoveSubstance(mixCells[k], p.Element,
 						CellEventLogger.Instance.ExhaustSimUpdate, (float)kg, (float)sent,
@@ -1207,9 +1475,31 @@ namespace OniFramework
 				}
 				ProductsKg += p.Kg;
 			}
+			for (int k = 0; k < n; k++)
+			{
+				if (mixOverKJ[k] != 0.0)
+				{
+					PayOverCeiling(mixCells[k], ref r, mixOverKJ[k]);
+				}
+			}
 			EntrainedCells += n;
 			EntrainedHeatCapacityKJ += c;
 			return n;
+		}
+
+		// Heat a product share could not carry under the sim's ceiling, kJ (signed), paid to the
+		// cell the share was sent to. The energy message drains after that frame's ModifyCell, so
+		// it meets the cell's whole heat capacity, the share included, and the cell's air takes the
+		// heat. Booked as clamped only when it cannot be sent.
+		private static void PayOverCeiling(int cell, ref BurnResult r, double kj)
+		{
+			if (GasMixtureFacade.ModifyCellEnergy(cell, (float)kj))
+			{
+				SpreadHeatJ += kj * 1000.0;
+				return;
+			}
+			r.ClampedHeatJ += kj * 1000.0;
+			ClampedHeatJ += kj * 1000.0;
 		}
 
 		// The shares must MIX into each cell's air, and the policy alone does not make them. A share of
@@ -1242,6 +1532,12 @@ namespace OniFramework
 				if (result == GasMixtureFacade.PromoteWithGasResult.Unavailable)
 				{
 					EntrainUnpromotedBurns++;
+					return;
+				}
+				// The flood is four-connected open cells, one room: refused once is refused for all
+				// of it, so a burn on an open planet pays one rendezvous, not one per cell.
+				if (result == GasMixtureFacade.PromoteWithGasResult.RefusedOpenPlanet)
+				{
 					return;
 				}
 				if (result == GasMixtureFacade.PromoteWithGasResult.Promoted)

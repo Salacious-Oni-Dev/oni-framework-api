@@ -1,0 +1,94 @@
+# The world the NAVIGATOR rig runs in (--fw-navigator, NavigatorRig.cs).
+#
+# The rig tests the Navigator window, which reads the element table and the pause menu; v2's
+# phase diagram also reads the current selection (V2-CHARTS-SCOPE D12, D13), so the world holds
+# two things to select, both still (nothing flows, nothing changes phase at 293 K):
+#   a sealed room of oxygen + carbon dioxide in the mixture layer (cell 6,5 is inside it), whose
+#     oxygen partial pressure is the green dot on the Oxygen card;
+#   a short gas pipe with no ends holding 0.1 kg oxygen per 10 L tile (about 760 kPa, above
+#     oxygen's critical temperature so it stays gas), whose selection draws the gas pipe's
+#     rated maximum as the red line.
+
+name: Navigator
+
+canvas:
+  width: 32
+  height: 20
+  background: Vacuum
+  backgroundTemperature: 293.15
+  border: Unobtanium
+  borderThickness: 1
+  zone: Sandstone
+  startX: 16
+  startY: 10
+
+regions:
+  # Neutronium shell first, then the room carved out of it: a later fill overwrites an earlier one.
+  - name: shell
+    x: 2
+    y: 2
+    w: 10
+    h: 8
+  - name: room
+    x: 3
+    y: 3
+    w: 8
+    h: 6
+
+fills:
+  - region: shell
+    element: Unobtanium
+    mass: 1000
+    temperature: 293.15
+  - region: room
+    temperature: 293.15
+    mixture:
+      - element: Oxygen
+        mass: 1.2
+      - element: CarbonDioxide
+        mass: 0.6
+    backwall: Unobtanium
+
+buildings:
+  - id: GasConduit
+    x: 20
+    y: 14
+  - id: GasConduit
+    x: 21
+    y: 14
+  - id: GasConduit
+    x: 22
+    y: 14
+  - id: GasConduit
+    x: 23
+    y: 14
+  - id: GasConduit
+    x: 24
+    y: 14
+
+conduits:
+  - x: 20
+    y: 14
+    element: Oxygen
+    mass: 0.1
+    temperature: 293.15
+  - x: 21
+    y: 14
+    element: Oxygen
+    mass: 0.1
+    temperature: 293.15
+  - x: 22
+    y: 14
+    element: Oxygen
+    mass: 0.1
+    temperature: 293.15
+  - x: 23
+    y: 14
+    element: Oxygen
+    mass: 0.1
+    temperature: 293.15
+  - x: 24
+    y: 14
+    element: Oxygen
+    mass: 0.1
+    temperature: 293.15

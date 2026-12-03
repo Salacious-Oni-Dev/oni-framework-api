@@ -327,8 +327,8 @@ namespace OniFramework
 		// ------------------------------------------------------------------ install
 
 		/// <summary>
-		/// Patches <c>FallingWater.UpdateParticles</c> (the walk) and <c>Game.UnsafeSim200ms</c> (the
-		/// flush) and builds the walker. Idempotent. Does not turn the exchange on.
+		/// Patches <c>FallingWater.UpdateParticles</c> (the walk), subscribes the flush to
+		/// <see cref="SimTick.After200ms"/> (<c>Game.UnsafeSim200ms</c>) and builds the walker. Idempotent. Does not turn the exchange on.
 		/// </summary>
 		public static void Install(Harmony harmony)
 		{
@@ -342,12 +342,13 @@ namespace OniFramework
 			{
 				return;
 			}
-			harmony.Patch(AccessTools.Method(typeof(FallingWater), "UpdateParticles"),
-				postfix: new HarmonyMethod(AccessTools.Method(typeof(FallingLiquidExchange),
-					nameof(UpdateParticlesPostfix))));
-			harmony.Patch(AccessTools.Method(typeof(Game), "UnsafeSim200ms"),
-				postfix: new HarmonyMethod(AccessTools.Method(typeof(FallingLiquidExchange),
-					nameof(SimTickPostfix))));
+			// Declared in the patch table.
+			PatchTable.Declare(harmony.Id, typeof(FallingWater), "UpdateParticles", null, PatchKind.Postfix,
+				typeof(FallingLiquidExchange), nameof(UpdateParticlesPostfix));
+			// The flush runs on the fw's one Game.UnsafeSim200ms hook instead of a patch of its
+			// own. Subscribing here applies that hook's patch at this point in mod loading if nobody
+			// has yet.
+			SimTick.After200ms += dt => SimTickPostfix();
 		}
 
 		// ------------------------------------------------------------------ the walker

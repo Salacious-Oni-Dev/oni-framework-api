@@ -349,17 +349,16 @@ namespace OniFramework
 				return;
 			}
 
-			MethodInfo handleMessage = AccessTools.Method(typeof(global::Sim), "HandleMessage",
-				new Type[] { typeof(SimMessageHashes), typeof(int), typeof(byte[]) });
-			if (handleMessage == null)
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(global::Sim), "HandleMessage",
+				new Type[] { typeof(SimMessageHashes), typeof(int), typeof(byte[]) },
+				PatchKind.Postfix, typeof(SimExtFrame), "HandleMessagePostfix"))
 			{
 				throw new InvalidOperationException(
 					"SimExtFrame.Install could not find Sim.HandleMessage(SimMessageHashes, int, byte[]). "
 					+ "The game build has moved and the binder would silently never fire, so this "
 					+ "throws instead. Re-check the member against the current game assembly before shipping.");
 			}
-			harmony.Patch(handleMessage, null, new HarmonyMethod(
-				AccessTools.Method(typeof(SimExtFrame), "HandleMessagePostfix")));
 
 			installed = true;
 		}

@@ -1222,9 +1222,17 @@ namespace OniFramework
 				// ConduitFreezePatch. A liquid run therefore gets no boiling warning here: its
 				// boiling runs off the headspace pressure in TickNetworkPhaseChange, which this
 				// evaluator does not read yet.
-				if (state.PressurePa > 0f &&
-					MaterialPropertyRegistry.TryGetEvaporationTemperatureClampedK(element.id,
-					state.PressurePa, out float boundaryK))
+				//
+				// A gas run's condensation is read at the species' OWN pressure behind the
+				// MinLiquidPressure floor (TryGetCondensationBoundaryK), the
+				// boundary the sim and PipeMatterFacade condense at, so the warning names the
+				// same danger the pipe will actually meet.
+				float boundaryK = 0f;
+				bool haveBoundary = state.PressurePa > 0f && (state.ContentType == PipeContentType.Gas
+					? TryGetCondensationBoundaryK(state, element.id, out boundaryK)
+					: MaterialPropertyRegistry.TryGetEvaporationTemperatureClampedK(element.id,
+						state.PressurePa, out boundaryK));
+				if (haveBoundary)
 				{
 					float margin = state.ContentType == PipeContentType.Gas
 						? boundaryK - state.TemperatureK   // gas too cold -> condenses
@@ -1477,6 +1485,61 @@ namespace OniFramework
 				Grid.Temperature[cell], LiveCellVolumeM3, out float pressurePa)
 				? pressurePa
 				: 0f;
+		}
+
+		/// <summary>
+		/// One species' OWN pressure in a gas run (Dalton): its
+		/// <see cref="PipeSpecies.MoleFraction"/> times the run's <see cref="PipeNetworkState.PressurePa"/>.
+		/// It is the pressure a gas in the run condenses at, and the pressure its liquid standing in
+		/// the run evaporates back at, the same rule rooms use; the SimDLL PHASE policy reads the
+		/// same share (conduits.h SharePressurePa). Stationeers hands every species the TOTAL (into
+		/// <c>Mole.ChangeState</c>); under that rule 0.3 % CO2 in a 12 MPa pipe would condense at 266 K
+		/// and burst the pipe.
+		///
+		/// 0 for a species the run does not hold, a liquid run, or a run with no pressure. For a
+		/// one-element run, every run a vanilla conduit builds, this is the run's pressure.
+		/// </summary>
+		public static float PartialPressurePa(PipeNetworkState state, SimHashes element)
+		{
+			if (state == null || state.ContentType != PipeContentType.Gas || !(state.PressurePa > 0f)
+				|| state.Contents == null)
+			{
+				return 0f;
+			}
+			foreach (PipeSpecies species in state.Contents)
+			{
+				if (species.ElementIdx >= 0 && species.ElementIdx < ElementLoader.elements.Count
+					&& ElementLoader.elements[species.ElementIdx].id == element)
+				{
+					return state.PressurePa * Mathf.Clamp01(species.MoleFraction);
+				}
+			}
+			return 0f;
+		}
+
+		/// <summary>
+		/// The temperature below which <paramref name="gas"/> condenses in this gas run: its
+		/// clamped vapour curve at its own <see cref="PartialPressurePa"/>, behind Stationeers'
+		/// <c>MinLiquidPressure</c> floor read at the run's TOTAL, as the
+		/// room rule reads it (SimDLL mixture_phase.h). False when the run is not a
+		/// pressurised gas run, holds none of <paramref name="gas"/>, is under that floor (no
+		/// liquid of it can exist there), or the gas has no curve.
+		/// </summary>
+		public static bool TryGetCondensationBoundaryK(PipeNetworkState state, SimHashes gas,
+			out float boundaryK)
+		{
+			boundaryK = 0f;
+			float own = PartialPressurePa(state, gas);
+			if (!(own > 0f))
+			{
+				return false;
+			}
+			if (MaterialPropertyRegistry.TryGetMinLiquidPressurePa(gas, out float floorPa)
+				&& state.PressurePa < floorPa)
+			{
+				return false;
+			}
+			return MaterialPropertyRegistry.TryGetEvaporationTemperatureClampedK(gas, own, out boundaryK);
 		}
 
 		/// <summary>

@@ -100,16 +100,14 @@ namespace OniFramework
 
 			try
 			{
-				MethodInfo target = AccessTools.Method(typeof(ReportErrorDialog), "Start");
-				if (target == null)
+				// Declared in the patch table.
+				if (!PatchTable.Declare(harmony.Id, typeof(ReportErrorDialog), "Start", null,
+					PatchKind.Postfix, typeof(RigCrashScreen), "Restyle"))
 				{
 					FrameworkLog.Warn("RigCrashScreen: ReportErrorDialog.Start not found; the "
 						+ "vanilla crash screen is left alone.");
 					return;
 				}
-
-				harmony.Patch(target, null,
-					new HarmonyMethod(AccessTools.Method(typeof(RigCrashScreen), "Restyle")));
 				installed = true;
 			}
 			catch (Exception e)

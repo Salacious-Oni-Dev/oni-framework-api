@@ -5,7 +5,7 @@
     <!-- Inert, as in OniFramework.csproj: the version that ships is the one build.sh writes into
          Version.generated.cs from this folder's VERSION file plus git. Kept equal to
          mod_info.yaml's version. -->
-    <Version>1.3.0</Version>
+    <Version>1.4.0</Version>
   </PropertyGroup>
   <!-- THE BOUNDARY: nothing here may name the SimDLL binding, SimExt*, SimMessages or
        SimDllDelivery. A file belongs here only if it compiles here with no reference to
@@ -14,7 +14,15 @@
     <Compile Include="Version.generated.cs" />
     <Compile Include="LibraryAssembly.cs" />
     <Compile Include="LibraryMod.cs" />
+    <Compile Include="Studio/LogicGraph.cs" />
+    <Compile Include="Studio/LogicGraphRun.cs" />
+    <Compile Include="Studio/CloneLoopRule.cs" />
+    <Compile Include="Studio/MeterGlideRule.cs" />
+    <Compile Include="Studio/KanimCloneMeterGlide.cs" />
+    <Compile Include="Studio/StudioBuildings.cs" />
+    <Compile Include="Studio/StudioHooks.cs" />
     <Compile Include="LibraryVersion.cs" />
+    <Compile Include="BarrenWorld.cs" />
     <Compile Include="BlueprintDump.cs" />
     <Compile Include="BlueprintUtilities.cs" />
     <Compile Include="BuildingClaims.cs" />
@@ -32,10 +40,24 @@
     <Compile Include="FrameGeometry.cs" />
     <Compile Include="FrameworkLog.cs" />
     <Compile Include="HoverCard.cs" />
+    <Compile Include="BuildingSettings.cs" />
+    <Compile Include="HeldMixture.cs" />
+    <Compile Include="PrefabAliases.cs" />
+    <Compile Include="HookList.cs" />
+    <Compile Include="PatchTable.cs" />
+    <Compile Include="GameEvents.cs" />
+    <Compile Include="BuildingConfigEvents.cs" />
+    <Compile Include="OverlayRegistry.cs" />
+    <Compile Include="SideScreens.cs" />
+    <Compile Include="LandedRocket.cs" />
+    <Compile Include="NewGameAutopilot.cs" />
     <Compile Include="NotificationSafety.cs" />
+    <Compile Include="PromptGate.cs" />
     <Compile Include="PaintableBuilding.cs" />
+    <Compile Include="PlanetSurface.cs" />
     <Compile Include="Playstyle.cs" />
     <Compile Include="ReversibleConduitPort.cs" />
+    <Compile Include="RocketInteriors.cs" />
     <Compile Include="RigBlueprint.cs" />
     <Compile Include="RigSaves.cs" />
     <Compile Include="SaveMigrationHandler.cs" />
@@ -50,9 +72,34 @@
     <Compile Include="SymbolPaintAnalysis.cs" />
     <Compile Include="TrappedLevelling.cs" />
     <Compile Include="TurbineHeat.cs" />
+    <Compile Include="WorldCameraClamp.cs" />
+    <Compile Include="NoPodTimelapse.cs" />
     <Compile Include="WorldSelectScreen.cs" />
+    <!-- kanim2 core: pure C#, no game type, so it also compiles as source outside the game. -->
+    <Compile Include="Kanim2/KanimBytes.cs" />
+    <Compile Include="Kanim2/Kanim2Text.cs" />
+    <Compile Include="Kanim2/Kanim2Document.cs" />
+    <Compile Include="Kanim2/Kanim2Convert.cs" />
+    <Compile Include="Kanim2/Kanim2Validator.cs" />
+    <Compile Include="Kanim2/Kanim2Image.cs" />
+    <Compile Include="Kanim2/Kanim2Pack.cs" />
+    <Compile Include="Kanim2/Kanim2PixelOps.cs" />
+    <Compile Include="Kanim2/Kanim2Placeholder.cs" />
+    <Compile Include="Kanim2/Kanim2Bindings.cs" />
+    <Compile Include="Kanim2/Kanim2Edit.cs" />
+    <None Include="harmony3/LICENSE.Harmony" CopyToOutputDirectory="PreserveNewest" Link="LICENSE.Harmony" />
     <None Include="mod.yaml" CopyToOutputDirectory="PreserveNewest" />
     <None Include="mod_info.yaml" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- The patch table's engine is Harmony 3.0.0-rc.4, bundled
+       renamed (harmony3/README.md). Alias H3 keeps its HarmonyLib apart from the game's 0Harmony 2.4.2,
+       which every other file here still names as plain HarmonyLib. Copied next to the Library dll. -->
+  <ItemGroup>
+    <Reference Include="OniFramework.Harmony3">
+      <HintPath>harmony3/OniFramework.Harmony3.dll</HintPath>
+      <Aliases>H3</Aliases>
+      <Private>true</Private>
+    </Reference>
   </ItemGroup>
   <Target Name="VerifyVersionStamped" BeforeTargets="ResolveAssemblyReferences">
     <Error Condition="!Exists('$(MSBuildThisFileDirectory)Version.generated.cs')"

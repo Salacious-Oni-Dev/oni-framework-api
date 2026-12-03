@@ -19,10 +19,36 @@ namespace OniFramework
 	{
 		public override void OnLoad(Harmony harmony)
 		{
+			// From here until OnAllModsLoaded, a hosted mod's patch
+			// registrations are queued and then applied once, in PatchTable.HostOrder.
+			PatchTable.BeginHosting();
 			base.OnLoad(harmony);
 			LibraryLoadOrderRepair.Check(harmony, mod);
 			// Every DepthBox gets the shader look once the library bundle holds it (library 1.2).
 			DepthBoxLook.Install();
+			// Prefab copies under a new id resolve to their base at the four id-keyed sites.
+			PrefabAliases.Install(harmony);
+			// Studio buildings (livedev-buildings/<Id>.txt + .logic in any mod) register and run their flow chart
+			// without OniLiveDev.
+			Studio.KanimClones.Install(harmony);
+			// --framework-newgame arms here too, so a vanilla playstyle (Survival) starts a new game with only the
+			// library loaded; a playstyle-owning mod's own Install call is a no-op after this one. Nothing is
+			// patched without the flag.
+			NewGameAutopilot.Install(harmony);
+		}
+
+		/// <summary>
+		/// Klei calls every mod's OnAllModsLoaded after every mod's OnLoad, and the library's first
+		/// (KMod.Manager). The patch table applies the hosted
+		/// mods' queued patches here in host order, skips a mod whose version floor failed, then runs
+		/// the load audit (STRAY owners, dev patch-table.json). The audit runs here, not as a Manager.Load
+		/// postfix: one armed inside the running Load(DLL) call first fires on Load(Strings) (from Global)
+		/// and returns there, so it never runs.
+		/// </summary>
+		public override void OnAllModsLoaded(Harmony harmony, IReadOnlyList<Mod> mods)
+		{
+			base.OnAllModsLoaded(harmony, mods);
+			PatchTable.ApplyHosted(mods);
 		}
 	}
 
@@ -64,8 +90,9 @@ namespace OniFramework
 
 				misplaced = found;
 				library = self;
-				harmony.Patch(AccessTools.Method(typeof(Manager), nameof(Manager.Load)),
-					postfix: new HarmonyMethod(typeof(LibraryLoadOrderRepair), nameof(AfterLoad)));
+				// Declared in the patch table.
+				PatchTable.Declare(harmony.Id, typeof(Manager), nameof(Manager.Load), null,
+					PatchKind.Postfix, typeof(LibraryLoadOrderRepair), nameof(AfterLoad));
 				FrameworkLog.Warn("load order: " + Titles(found, ", ") + " depend on OniFramework.Library but " +
 					"are listed above it; the order is repaired and the game restarts after mods load");
 			}
@@ -201,8 +228,8 @@ namespace OniFramework
 			reportText = "OniFramework.Library found mods that depend on it listed above it in the mod list, " +
 				"so they could not load. It moved itself above them and restarted the game once:\n\n    " +
 				list + "\n\nThey are loaded now. Keep OniFramework.Library above any mod that uses it.";
-			harmony.Patch(AccessTools.Method(typeof(Manager), nameof(Manager.Report)),
-				postfix: new HarmonyMethod(typeof(LibraryLoadOrderRepair), nameof(AfterReport)));
+			PatchTable.Declare(harmony.Id, typeof(Manager), nameof(Manager.Report), null,
+				PatchKind.Postfix, typeof(LibraryLoadOrderRepair), nameof(AfterReport));
 		}
 
 		private static void AfterReport(UnityEngine.GameObject parent)

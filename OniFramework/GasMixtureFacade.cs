@@ -304,6 +304,37 @@ namespace OniFramework
 		}
 
 		/// <summary>
+		/// How many mass, mole or temperature arguments <see cref="Inject"/>, <see cref="RemoveVanillaMass"/>,
+		/// <see cref="ConvertToVanilla"/>, <see cref="AddToGasRun"/> and <see cref="RemoveFromGasRun"/> have refused
+		/// because they were NaN or infinite. Nothing is sent for a refused call.
+		///
+		/// Why: every native write that books emitted energy guards its own division, so a NaN can only come in as
+		/// an argument. A cell that reads NaN pressure stalls every vent and pump that uses it as a port pressure. A NaN
+		/// that reaches the sim spreads through every blend it touches, so it is refused here, at the send, and
+		/// the first refusal of each kind logs its caller's stack so the sender is named.
+		/// </summary>
+		public static int NonFiniteRefusedCount { get; private set; }
+
+		private static readonly HashSet<string> nonFiniteLogged = new HashSet<string>();
+
+		private static bool RefuseNonFinite(string op, int cell, float amount, float temperatureK)
+		{
+			if (!float.IsNaN(amount) && !float.IsInfinity(amount)
+				&& !float.IsNaN(temperatureK) && !float.IsInfinity(temperatureK))
+			{
+				return false;
+			}
+			NonFiniteRefusedCount++;
+			string caller = new System.Diagnostics.StackTrace(1, false).ToString();
+			if (nonFiniteLogged.Add(op + "|" + caller))
+			{
+				Debug.LogWarning("[OniFramework] NONFINITE-REFUSED " + op + " cell=" + cell + " amount=" + amount
+					+ " temperatureK=" + temperatureK + " (refusal " + NonFiniteRefusedCount + "); caller:\n" + caller);
+			}
+			return true;
+		}
+
+		/// <summary>
 		/// Adds <paramref name="massKg"/> of vanilla element <paramref name="speciesIdx"/>
 		/// (an ElementTable index, not a SimHashes id -- see abi/sim_abi_ext.h) into
 		/// <paramref name="cell"/>'s gas mixture, additive to whatever the cell's normal
@@ -325,6 +356,10 @@ namespace OniFramework
 		/// </summary>
 		public static unsafe void Inject(int cell, int speciesIdx, float massKg, float temperatureK)
 		{
+			if (RefuseNonFinite("Inject", cell, massKg, temperatureK))
+			{
+				return;
+			}
 			byte[] payload = new byte[16];
 			Buffer.BlockCopy(BitConverter.GetBytes(cell), 0, payload, 0, 4);
 			Buffer.BlockCopy(BitConverter.GetBytes(speciesIdx), 0, payload, 4, 4);
@@ -407,6 +442,10 @@ namespace OniFramework
 		/// </summary>
 		public static unsafe void RemoveVanillaMass(int cell, float massKg)
 		{
+			if (RefuseNonFinite("RemoveVanillaMass", cell, massKg, 1f))
+			{
+				return;
+			}
 			byte[] payload = new byte[8];
 			Buffer.BlockCopy(BitConverter.GetBytes(cell), 0, payload, 0, 4);
 			Buffer.BlockCopy(BitConverter.GetBytes(massKg), 0, payload, 4, 4);
@@ -453,6 +492,10 @@ namespace OniFramework
 		/// </summary>
 		public static unsafe void ConvertToVanilla(int cell, int speciesIdx, float massKg, float temperatureK)
 		{
+			if (RefuseNonFinite("ConvertToVanilla", cell, massKg, temperatureK))
+			{
+				return;
+			}
 			byte[] payload = new byte[16];
 			Buffer.BlockCopy(BitConverter.GetBytes(cell), 0, payload, 0, 4);
 			Buffer.BlockCopy(BitConverter.GetBytes(speciesIdx), 0, payload, 4, 4);
@@ -478,8 +521,10 @@ namespace OniFramework
 		/// Message effects are deferred one tick (same latency every <c>ext::</c> message here
 		/// has), so a promotion sent this frame is not observable until the next.
 		/// </summary>
+		[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
 		public static unsafe void PromoteRoom(int cell)
 		{
+			ProbePromote("PromoteRoom", cell, "sent");
 			byte[] payload = new byte[4];
 			Buffer.BlockCopy(BitConverter.GetBytes(cell), 0, payload, 0, 4);
 			fixed (byte* msg = payload)
@@ -503,6 +548,56 @@ namespace OniFramework
 
 			/// <summary>The room was promoted now, its vanilla gas moved into the mixture.</summary>
 			Promoted = 1,
+
+			/// <summary>Refused: the room reaches its world's top row on a world with a live
+			/// atmosphere boundary, so it is the open planet's air, which is never promoted
+			/// (native -2). Nothing was touched. A building outdoors on a planet gets this every
+			/// time it asks; the planet's air is vanilla gas there.</summary>
+			RefusedOpenPlanet = -3,
+		}
+
+		// THE PROMOTE PROBE: a promotion that no log ties to a caller cannot be traced. One line per distinct (call, caller,
+		// cell), capped, naming the cell, its world and the managed method that asked -- the caller
+		// is the frame above the public entry point, which is why those entry points are NoInlining.
+		private static readonly HashSet<string> promoteSeen = new HashSet<string>();
+		private static int promoteLines;
+		private const int PromoteLineCap = 400;
+
+		[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+		private static void ProbePromote(string kind, int cell, string result)
+		{
+			if (promoteLines >= PromoteLineCap)
+			{
+				return;
+			}
+			string caller = "?";
+			try
+			{
+				System.Reflection.MethodBase m = new System.Diagnostics.StackFrame(2, false).GetMethod();
+				if (m != null)
+				{
+					caller = (m.DeclaringType != null ? m.DeclaringType.FullName + "." : "") + m.Name;
+				}
+			}
+			catch (Exception)
+			{
+				caller = "?";
+			}
+			if (!promoteSeen.Add(kind + "|" + caller + "|" + cell + "|" + result))
+			{
+				return;
+			}
+			promoteLines++;
+			int world = -1;
+			int x = -1, y = -1;
+			if (Grid.IsValidCell(cell))
+			{
+				world = Grid.WorldIdx[cell];
+				Grid.CellToXY(cell, out x, out y);
+			}
+			FrameworkLog.Info("PROMOTE " + kind + " cell=" + cell + " world=" + world + " xy=" + x + "," + y
+				+ " caller=" + caller + " result=" + result
+				+ (promoteLines == PromoteLineCap ? " (line cap reached; no more PROMOTE lines)" : ""));
 		}
 
 		[DllImport("SimDLL")]
@@ -541,6 +636,7 @@ namespace OniFramework
 		/// Not for per-frame polling: the first call per room is O(cells in the room).
 		/// </summary>
 		/// <param name="movedKg">The vanilla gas absorbed, kg; 0 unless <see cref="PromoteWithGasResult.Promoted"/>.</param>
+		[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
 		public static PromoteWithGasResult PromoteRoomWithGas(int cell, out float movedKg)
 		{
 			movedKg = 0f;
@@ -551,9 +647,12 @@ namespace OniFramework
 			try
 			{
 				int r = SIM_PromoteRoomWithGas(cell, out movedKg);
-				return r > 0 ? PromoteWithGasResult.Promoted
+				PromoteWithGasResult result = r > 0 ? PromoteWithGasResult.Promoted
 					: r == 0 ? PromoteWithGasResult.AlreadyPromoted
+					: r == -2 ? PromoteWithGasResult.RefusedOpenPlanet
 					: PromoteWithGasResult.NoRoom;
+				ProbePromote("PromoteRoomWithGas", cell, result.ToString());
+				return result;
 			}
 			catch (EntryPointNotFoundException)
 			{
@@ -580,8 +679,10 @@ namespace OniFramework
 		/// Idempotent. Deferred one tick like every ext message.
 		/// On an older SimDLL the id is unknown and the sim refuses it; nothing happens.
 		/// </summary>
+		[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
 		public static unsafe void PromoteRoomAndAbsorb(int cell)
 		{
+			ProbePromote("PromoteRoomAndAbsorb", cell, "sent");
 			byte[] payload = BitConverter.GetBytes(cell);
 			fixed (byte* msg = payload)
 			{
@@ -1993,6 +2094,10 @@ namespace OniFramework
 		/// </summary>
 		public static float AddToGasRun(int cell, SimHashes element, float massKg, float temperatureK)
 		{
+			if (RefuseNonFinite("AddToGasRun", cell, massKg, temperatureK))
+			{
+				return 0f;
+			}
 			if (massKg <= 0f || temperatureK <= 0f || Game.Instance == null)
 			{
 				return 0f;
@@ -2017,6 +2122,10 @@ namespace OniFramework
 		/// </summary>
 		public static float RemoveFromGasRun(int cell, float moles, List<GasParcel> removed)
 		{
+			if (RefuseNonFinite("RemoveFromGasRun", cell, moles, 1f))
+			{
+				return 0f;
+			}
 			if (moles <= 0f || removed == null || Game.Instance == null)
 			{
 				return 0f;
@@ -2606,7 +2715,7 @@ namespace OniFramework
 		[DllImport("SimDLL")]
 		private static extern void SIM_ComputePhaseChangeStep(float massKg, float temperatureK, float thresholdK,
 			float latentHeatJPerKg, float specificHeatCapacity, float dtSeconds, float conversionRatePerSecond,
-			float minRemainderKg, out float outConvertedMassKg, out float outRemainingTemperatureK);
+			float lowBoundKg, out float outConvertedMassKg, out float outRemainingTemperatureK);
 
 		/// <summary>
 		/// One step's worth of real, latent-heat-conserving phase change for
@@ -2624,10 +2733,17 @@ namespace OniFramework
 		/// always clamped so a single call can never cross back past <paramref name="thresholdK"/>.
 		/// Pure function -- no simulation state touched, safe to call every tick for every species
 		/// a tank holds.
+		///
+		/// The rate is Stationeers' own: <paramref name="conversionRatePerSecond"/> is the tick ratio per
+		/// second (0.2 = <c>Mole.ChangeState</c>'s 0.1 per 0.5 s tick), compounded to
+		/// <paramref name="dtSeconds"/>, and <paramref name="lowBoundKg"/> is
+		/// <c>Mole.LowStateChangeQuantityBound</c> (0.1 mol) as a mass
+		/// (<see cref="PhaseVessel.PhaseLowBoundKg"/>): when what the energy pays for is under it,
+		/// the tick ratio is 0.5.
 		/// </summary>
 		public static void ComputePhaseChangeStep(float massKg, float temperatureK, float thresholdK,
 			float latentHeatJPerKg, float specificHeatCapacity, float dtSeconds, float conversionRatePerSecond,
-			float minRemainderKg, out float convertedMassKg, out float remainingTemperatureK)
+			float lowBoundKg, out float convertedMassKg, out float remainingTemperatureK)
 		{
 			if (unavailable)
 			{
@@ -2636,7 +2752,7 @@ namespace OniFramework
 			try
 			{
 				SIM_ComputePhaseChangeStep(massKg, temperatureK, thresholdK, latentHeatJPerKg, specificHeatCapacity,
-					dtSeconds, conversionRatePerSecond, minRemainderKg, out convertedMassKg, out remainingTemperatureK);
+					dtSeconds, conversionRatePerSecond, lowBoundKg, out convertedMassKg, out remainingTemperatureK);
 			}
 			catch (EntryPointNotFoundException)
 			{

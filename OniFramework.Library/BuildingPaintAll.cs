@@ -57,9 +57,9 @@ namespace OniFramework
 			}
 			installed = true;
 
-			harmony.Patch(
-				AccessTools.Method(typeof(Assets), nameof(Assets.AddBuildingDef)),
-				postfix: new HarmonyMethod(typeof(BuildingPaintAll), nameof(AddBuildingDefPostfix)));
+			// Declared in the patch table.
+			PatchTable.Declare(harmony.Id, typeof(Assets), nameof(Assets.AddBuildingDef), null,
+				PatchKind.Postfix, typeof(BuildingPaintAll), nameof(AddBuildingDefPostfix));
 
 			BuildingPaintSideScreen.Install(harmony);
 		}

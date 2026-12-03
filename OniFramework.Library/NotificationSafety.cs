@@ -71,9 +71,9 @@ namespace OniFramework
 				return;
 			}
 
-			MethodInfo onPrefabInit = AccessTools.Method(typeof(NotificationManager),
-				"OnPrefabInit", Type.EmptyTypes);
-			if (onPrefabInit == null)
+			// Declared in the patch table.
+			if (!PatchTable.Declare(harmony.Id, typeof(NotificationManager), "OnPrefabInit", Type.EmptyTypes,
+				PatchKind.Postfix, typeof(NotificationSafety), "OnPrefabInitPostfix"))
 			{
 				throw new InvalidOperationException(
 					"NotificationSafety.Install could not find NotificationManager.OnPrefabInit(). "
@@ -81,9 +81,6 @@ namespace OniFramework
 					+ "whenever the notification UI is not up, so this throws rather than "
 					+ "degrading silently.");
 			}
-
-			harmony.Patch(onPrefabInit, null, new HarmonyMethod(
-				AccessTools.Method(typeof(NotificationSafety), "OnPrefabInitPostfix")));
 			installed = true;
 		}
 

@@ -56,7 +56,7 @@ namespace OniFramework
     public static class DemoNarrator
     {
         /// <summary>
-        /// What a frame recorder reports to the narration overlay's REC badge.
+        /// What the frame recorder reports to the presentation lifetime bridge.
         /// </summary>
         public struct RecorderStatus
         {
@@ -67,26 +67,10 @@ namespace OniFramework
             public int TargetFps;
         }
 
-        /// <summary>
-        /// Supplies the REC badge's contents. Left null, the overlay simply reads "live run".
-        ///
-        /// This exists because the narration overlay moved into the framework so that BOTH
-        /// flagship mods can narrate a scenario, while frame capture stayed in Mod 1 where it was
-        /// written. A framework type must not reach into a mod, so the mod pushes its status in
-        /// instead. Same pattern, and the same reason, as PipeMatterFacade.MirrorHook.
-        /// </summary>
+        /// <summary>Recorder-owned state used to retain suppression through the last captured frame.</summary>
         public static System.Func<RecorderStatus> RecorderStatusHook;
 
-        /// <summary>
-        /// Receives the cells <see cref="PinHoverCard"/> wants the game's hover readout forced
-        /// onto, in priority order: the first one that still has something to say wins at draw
-        /// time.
-        ///
-        /// Forcing the card requires a patch on `HoverTextDrawer.EndDrawing`, which lives in the
-        /// mod that owns the readout rather than in the framework. Left null, PinHoverCard still
-        /// parks the camera and the cursor; only the forced card is skipped. Same pattern, and the
-        /// same reason, as <see cref="RecorderStatusHook"/>.
-        /// </summary>
+        /// <summary>Legacy binary compatibility; narrator hover now uses HoverProvider.</summary>
         public static System.Action<int[]> PinnedHoverCellsHook;
 
         /// <summary>
@@ -200,19 +184,14 @@ namespace OniFramework
         public static int FailCount;
         public static float StartRealtime;
 
-        /// <summary>
-        /// While true, <c>SelectToolHoverTextCard_UpdateHoverElements</c> replaces vanilla's
-        /// hover card with an empty one, leaving this mod's own readout as the only shadow bar
-        /// on screen. Set by <see cref="PinHoverCard"/> and never on its own, so a session that
-        /// has not deliberately pinned the card keeps vanilla's tooltip untouched.
-        ///
-        /// Named <c>Demo...</c> rather than the plain <c>SuppressVanillaHoverCard</c> it started
-        /// as (oni-mod-compat decision 0001 part 3): a static bool with a name this
-        /// generic reads, out of context, like a real gameplay toggle. It is not -- the only
-        /// caller of <see cref="PinHoverCard"/> is a <c>--mod1-*</c> capture/screenshot rig -- and
-        /// a name that says so is worth more than the four extra characters.
-        /// </summary>
+        /// <summary>Legacy compatibility field; presentation suppression is scoped by Begin.</summary>
         public static bool DemoSuppressVanillaHoverCard;
+
+        /// <summary>Draws the RUN LOG panel in the top right, under the banner and any stats, instead of the
+        /// bottom left. For a run whose subject sits bottom left, such as the Kanim Studio showcase, whose timeline
+        /// fills the bottom of the screen. It shares
+        /// the right column with the comparison panel, so a run that sets it should not also call Compare.</summary>
+        public static bool EventLogTopRight;
 
         // The comparison panel. Two strings and a caveat rather than a structured type: this is
         // presentation, and the only thing the renderer needs to know is which side is which.
@@ -228,7 +207,7 @@ namespace OniFramework
         /// the wrong thing is worse than none, because the viewer believes it.
         /// </summary>
         private static string compareHeader;
-        private static bool cursorParked;
+
 
         /// <summary>
         /// Used when a caller does not name the subject of its comparison. Deliberately generic
@@ -280,6 +259,8 @@ namespace OniFramework
                 started = true;
             }
 
+            NarratorPresentation.Acquire();
+            ClearHover();
             EnsureRenderer();
         }
 
@@ -534,96 +515,49 @@ namespace OniFramework
             }
         }
 
-        /// <summary>
-        /// Points this mod's hover readout at a specific cell and suppresses vanilla's own hover
-        /// card for the rest of the run, so exactly one card is on screen and it always describes
-        /// the thing being narrated.
-        ///
-        /// Vanilla's card cannot be trimmed instead:
-        /// <c>SelectToolHoverTextCard.UpdateHoverElements</c> owns the entire card -- it calls
-        /// <c>BeginDrawing()</c>, draws about twenty <c>BeginShadowBar</c>/<c>EndShadowBar</c>
-        /// blocks, and calls <c>EndDrawing()</c> itself at the end. This mod's readout is a
-        /// Prefix on THAT <c>EndDrawing</c>, so simply skipping vanilla's method would take our
-        /// card down with it, and suppressing one individual box would mean reaching into the
-        /// middle of a 650-line method. Replacing the whole card with a bare
-        /// <c>BeginDrawing()/EndDrawing()</c> pair keeps the hook point and drops the content.
-        ///
-        /// The cursor is parked once, because <c>HoverTextScreen.BeginDrawing</c> anchors the
-        /// card at <c>KInputManager.GetMousePos()</c>: pinning only the CELL would still leave
-        /// the card wherever the mouse happened to be at launch, including on top of the panels
-        /// above.
-        /// </summary>
-        public static void PinHoverCard(IEnumerable<int> cells)
+        /// <summary>Compatibility wrapper; preserves framing and uses narrator-owned text.</summary>
+        public static void PinHoverCard(IEnumerable<int> cells) { ShowHover(cells, HoverProvider); }
+        public static void PinHoverCard(int cell) { PinHoverCard(new[] { cell }); }
+
+        /// <summary>Default extension used by compatibility callers. Null/empty text skips a cell.</summary>
+        public static Func<int, string[]> HoverProvider;
+        private static int[] hoverCells = new int[0];
+        private static Func<int, string[]> hoverProvider;
+        internal static readonly GUIContent HoverContent = new GUIContent();
+        internal static int HoverCell = -1;
+        private static float nextHoverRefresh;
+
+        public static void ShowHover(IEnumerable<int> cells, Func<int, string[]> provider)
         {
-            if (cells == null)
+            hoverCells = cells == null ? new int[0] : new List<int>(cells).ToArray();
+            hoverProvider = provider;
+            nextHoverRefresh = 0;
+            RefreshHover();
+        }
+        public static void ClearHover()
+        {
+            hoverCells = new int[0];
+            hoverProvider = null;
+            HoverContent.text = string.Empty;
+            HoverCell = -1;
+        }
+        internal static void RefreshHover()
+        {
+            if (Time.unscaledTime < nextHoverRefresh) return;
+            nextHoverRefresh = Time.unscaledTime + 0.25f;
+            HoverContent.text = string.Empty;
+            HoverCell = -1;
+            if (hoverProvider == null) return;
+            foreach (int cell in hoverCells)
             {
-                return;
-            }
-
-            var valid = new List<int>();
-            foreach (int cell in cells)
-            {
-                if (Grid.IsValidCell(cell))
-                {
-                    valid.Add(cell);
-                }
-            }
-            if (valid.Count == 0)
-            {
-                return;
-            }
-
-            // A LIST, not one cell. Found live: pinning to a run's first tile showed no card at
-            // all through the whole liquid-freeze step, because that step deliberately ruptures a
-            // segment and the tile that got destroyed was the pinned one. The readout resolves
-            // the first tile that still has something to say, at draw time.
-            if (PinnedHoverCellsHook != null)
-            {
-                PinnedHoverCellsHook(valid.ToArray());
-            }
-            DemoSuppressVanillaHoverCard = true;
-
-            if (cursorParked)
-            {
-                return;
-            }
-            cursorParked = true;
-            try
-            {
-                // Desktop metrics, not Screen.width/height: SetCursorPos works in desktop
-                // coordinates, and the two are not the same number on this machine (see
-                // TooltipScreenshotDemo.cs, which hit exactly this).
-                int w = GetSystemMetrics(0);
-                int h = GetSystemMetrics(1);
-                if (w > 0 && h > 0)
-                {
-                    // Left of centre, in the band between the legend and the run log. The
-                    // camera frames the rig in the MIDDLE of the screen, so a cursor near the
-                    // centre puts the card straight on top of the thing it is describing --
-                    // which is exactly what the first pinned run did. The card grows right and
-                    // down from its anchor, so this keeps it in open space.
-                    SetCursorPos((int)(w * 0.06f), (int)(h * 0.40f));
-                }
-            }
-            catch (Exception e)
-            {
-                // Non-fatal: an unparked cursor gives a card in an awkward place, not a broken
-                // run.
-                Debug.Log("[Mod1ThermoFluid] narrator: could not park the cursor: " + e.Message);
+                if (!Grid.IsValidCell(cell)) continue;
+                string[] lines = hoverProvider(cell);
+                if (lines == null || lines.Length == 0) continue;
+                HoverContent.text = string.Join("\n", lines);
+                HoverCell = cell;
+                break;
             }
         }
-
-        /// <summary>Single-cell form of <see cref="PinHoverCard(IEnumerable{int})"/>.</summary>
-        public static void PinHoverCard(int cell)
-        {
-            PinHoverCard(new[] { cell });
-        }
-
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        private static extern bool SetCursorPos(int x, int y);
-
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        private static extern int GetSystemMetrics(int index);
 
         /// <summary>Drops every world marker. Called by a demo when it moves on to a new rig.</summary>
         public static void ClearMarkers()
@@ -674,6 +608,7 @@ namespace OniFramework
                 PhaseExplanation = summary ?? string.Empty;
             }
             Push("■ " + (summary ?? "run complete"), EventKind.Note);
+            if (!NarratorPresentation.Recording) NarratorPresentation.Release();
         }
 
         /// <summary>
@@ -1142,6 +1077,7 @@ namespace OniFramework
         private GUIStyle explainStyle;
         private GUIStyle bodyStyle;
         private GUIStyle smallStyle;
+        private GUIStyle hoverCardStyle;
         private GUIStyle tallyStyle;
         private float builtForScale = -1f;
 
@@ -1166,6 +1102,8 @@ namespace OniFramework
         private readonly List<DemoNarrator.TileHeat> heatBuffer = new List<DemoNarrator.TileHeat>();
 
         private static readonly Color PanelColor = new Color(0.05f, 0.06f, 0.08f, 0.82f);
+        // Opaque: the pinned card sits over the world, and at 0.82 the grid showed through its text.
+        private static readonly Color HoverCardColor = new Color(0.05f, 0.06f, 0.08f, 1f);
         private static readonly Color BannerColor = new Color(0.05f, 0.08f, 0.13f, 0.92f);
         private static readonly Color AccentColor = new Color(0.30f, 0.72f, 1.00f);
         private static readonly Color PassColor = new Color(0.42f, 0.90f, 0.45f);
@@ -1235,6 +1173,11 @@ namespace OniFramework
                 fontSize = Mathf.RoundToInt(13f * s),
                 normal = { textColor = MutedColor },
             };
+            hoverCardStyle = new GUIStyle(smallStyle)
+            {
+                wordWrap = false,
+                normal = { textColor = Color.white },
+            };
             tallyStyle = new GUIStyle(GUI.skin.label)
             {
                 fontSize = Mathf.RoundToInt(24f * s),
@@ -1266,6 +1209,111 @@ namespace OniFramework
         }
 
         /// <summary>
+        /// One edge strip of a queued cell outline: a horizontal strip is the band [Line, Line +
+        /// Thick) in y over [Lo, Hi) in x; a vertical one is [Line, Line + Thick) in x over [Lo, Hi)
+        /// in y. <see cref="LineKey"/> is Line rounded to 1/64 px, so the same grid line reached
+        /// from two cells' own WorldToScreenPoint (equal to ~1e-4 px) sorts as one line.
+        /// </summary>
+        private struct EdgeStrip
+        {
+            public float Line;
+            public float Thick;
+            public float Lo;
+            public float Hi;
+            public int LineKey;
+            public int ThickKey;
+        }
+
+        private readonly List<EdgeStrip> hStrips = new List<EdgeStrip>();
+        private readonly List<EdgeStrip> vStrips = new List<EdgeStrip>();
+
+        private static readonly Comparison<EdgeStrip> StripOrder = (p, q) =>
+        {
+            int c = p.LineKey.CompareTo(q.LineKey);
+            if (c != 0)
+            {
+                return c;
+            }
+            c = p.ThickKey.CompareTo(q.ThickKey);
+            return c != 0 ? c : p.Lo.CompareTo(q.Lo);
+        };
+
+        private static EdgeStrip Strip(float line, float thick, float lo, float hi)
+        {
+            return new EdgeStrip
+            {
+                Line = line,
+                Thick = thick,
+                Lo = lo,
+                Hi = hi,
+                LineKey = Mathf.RoundToInt(line * 64f),
+                ThickKey = Mathf.RoundToInt(thick * 64f),
+            };
+        }
+
+        /// <summary>
+        /// The same four strips <see cref="Outline"/> draws, queued instead of drawn, for
+        /// <see cref="FlushOutlines"/>.
+        /// </summary>
+        private void QueueOutline(Rect r, float thickness)
+        {
+            hStrips.Add(Strip(r.y, thickness, r.x, r.xMax));
+            hStrips.Add(Strip(r.yMax - thickness, thickness, r.x, r.xMax));
+            vStrips.Add(Strip(r.x, thickness, r.y, r.yMax));
+            vStrips.Add(Strip(r.xMax - thickness, thickness, r.y, r.yMax));
+        }
+
+        /// <summary>
+        /// Draws one marker's queued strips in one colour, merging collinear strips that ABUT end
+        /// to end (same line, same thickness, next Lo == this Hi within 0.05 px) into one rect.
+        /// Merged rects cover exactly the pixels the separate rects did, each pixel the same number
+        /// of times, so the picture is unchanged; strips that OVERLAP (an emphasised tile's outer
+        /// ring against its neighbour's) are never merged, because merging would drop a blend
+        /// layer. Draw order inside one marker does not matter: every strip is the same colour, and
+        /// blending one colour over itself commutes. A W x H block of cells goes from 4WH draws to
+        /// 2(W + H). Measured cost before: 2.32 ms/frame.
+        /// </summary>
+        private void FlushOutlines(Color c)
+        {
+            Color prev = GUI.color;
+            GUI.color = c;
+            DrawMerged(hStrips, true);
+            DrawMerged(vStrips, false);
+            GUI.color = prev;
+        }
+
+        private static void DrawMerged(List<EdgeStrip> strips, bool horizontal)
+        {
+            if (strips.Count == 0)
+            {
+                return;
+            }
+            strips.Sort(StripOrder);
+            EdgeStrip run = strips[0];
+            for (int i = 1; i <= strips.Count; i++)
+            {
+                if (i < strips.Count)
+                {
+                    EdgeStrip next = strips[i];
+                    if (next.LineKey == run.LineKey && next.ThickKey == run.ThickKey
+                        && Mathf.Abs(next.Lo - run.Hi) <= 0.05f)
+                    {
+                        run.Hi = next.Hi;
+                        continue;
+                    }
+                }
+                GUI.DrawTexture(horizontal
+                    ? new Rect(run.Lo, run.Line, run.Hi - run.Lo, run.Thick)
+                    : new Rect(run.Line, run.Lo, run.Thick, run.Hi - run.Lo), White);
+                if (i < strips.Count)
+                {
+                    run = strips[i];
+                }
+            }
+            strips.Clear();
+        }
+
+        /// <summary>
         /// Text with a hard black drop shadow. The narration is drawn over an arbitrary game
         /// frame -- white text on a lit sandstone biome is genuinely unreadable, and this is the
         /// cheapest fix that works everywhere without a panel behind every single label.
@@ -1279,9 +1327,27 @@ namespace OniFramework
             GUI.Label(r, text, style);
         }
 
+        private void Update()
+        {
+            NarratorPresentation.Tick();
+            DemoNarrator.RefreshHover();
+        }
+        private void OnDestroy() { NarratorPresentation.Release(); }
+
         private void OnGUI()
         {
             if (!DemoNarrator.IsActive)
+            {
+                return;
+            }
+
+            // REPAINT ONLY. Unity calls OnGUI once per input/layout event as well as for the repaint
+            // (at least twice a frame), and this overlay has no control to hit-test: GUI.Label and
+            // GUI.DrawTexture draw nothing outside EventType.Repaint, so every other call re-ran the
+            // snapshot, the per-cell WorldToScreenPoint walk and every CalcSize for no pixel at all.
+            // Without this guard the overlay costs about 2.32 ms/frame; this and the merged
+            // outlines in DrawMarkers remove that cost.
+            if (Event.current == null || Event.current.type != EventType.Repaint)
             {
                 return;
             }
@@ -1302,12 +1368,17 @@ namespace OniFramework
                 out string briefTitle, out float briefUntil);
             DrawTileHeatmap(s);
             DrawTileReadouts(s);
+            // The pinned hover card goes over every world annotation (markers, heatmap, readouts),
+            // as the vanilla hover card it stands in for sits over the world, and under the screen
+            // panels. Drawn before DrawMarkers it was covered by the cell outlines (Mod1 energy
+            // demo, lease-held.png).
+            DrawPinnedHoverCard();
             float bannerHeight = DrawBanner(s);
             DrawPhaseCard(s, bannerHeight);
             float statsBottom = DrawStats(s, bannerHeight);
             DrawComparison(s, statsBottom, compareVanilla, compareMod, compareNote,
                 compareHeader);
-            DrawEventLog(s);
+            DrawEventLog(s, statsBottom);
             DrawTally(s);
 
             // The hint and the briefing card are drawn LAST, over every panel this overlay draws.
@@ -1317,6 +1388,28 @@ namespace OniFramework
             // results afterwards.
             DrawHint(s, hint);
             DrawBriefing(s, briefTitle, briefUntil);
+        }
+
+        private void DrawPinnedHoverCard()
+        {
+            if (!NarratorPresentation.Held || DemoNarrator.HoverCell < 0 || Camera.main == null)
+            {
+                return;
+            }
+            Vector3 point = Camera.main.WorldToScreenPoint(Grid.CellToPos(DemoNarrator.HoverCell));
+            if (point.z <= 0)
+            {
+                return;
+            }
+            // Measured and drawn with the same non-wrapping style: GUI.skin.label wraps, so a label
+            // drawn into the exact CalcSize width broke its last word onto a line the rect cut off.
+            var content = DemoNarrator.HoverContent;
+            Vector2 size = hoverCardStyle.CalcSize(content);
+            var rect = new Rect(Mathf.Clamp(point.x + 16, 0, Mathf.Max(0, Screen.width - size.x - 24)),
+                Mathf.Clamp(Screen.height - point.y, 0, Mathf.Max(0, Screen.height - size.y - 24)),
+                size.x + 24, size.y + 24);
+            Fill(rect, HoverCardColor);
+            GUI.Label(new Rect(rect.x + 12, rect.y + 12, size.x, size.y), content, hoverCardStyle);
         }
 
         private float DrawBanner(float s)
@@ -1332,38 +1425,13 @@ namespace OniFramework
             Shadowed(new Rect(pad, pad * 0.6f + 32f * s, Screen.width - clockWidth - pad * 2f, 44f * s),
                 DemoNarrator.Subtitle, subtitleStyle);
 
-            // Elapsed clock plus a recording indicator, so a replay is obviously a live run and
-            // not a still. Whatever owns frame capture is the authority on whether frames are
-            // actually being written; asking it through RecorderStatusHook keeps the dot from
-            // lying when narration runs without capture, and keeps this framework type from
-            // depending on any one mod's recorder.
+            // Keep the elapsed clock; recorder diagnostics do not belong in the footage.
             float elapsed = Time.realtimeSinceStartup - DemoNarrator.StartRealtime;
             string clock = string.Format("{0:00}:{1:00}", Mathf.FloorToInt(elapsed / 60f),
                 Mathf.FloorToInt(elapsed % 60f));
             var clockStyle = new GUIStyle(titleStyle) { alignment = TextAnchor.MiddleRight };
             Shadowed(new Rect(Screen.width - clockWidth - pad, pad * 0.6f, clockWidth, 34f * s),
                 clock, clockStyle);
-
-            DemoNarrator.RecorderStatus rec = DemoNarrator.RecorderStatusHook != null
-                ? DemoNarrator.RecorderStatusHook()
-                : default(DemoNarrator.RecorderStatus);
-            // PUBLISHED FOOTAGE. A launch carrying --stamp-release is being recorded to be
-            // shown to people outside the project, and the recorder's own badge is a note to
-            // whoever started the run, not part of what is being demonstrated. Same reasoning as
-            // the stamp line itself, which drops this build's hashes and paths for the same runs.
-            if (BuildStamp.Release == null)
-            {
-                string recLine = rec.IsRecording
-                    ? string.Format("● REC  {0} frames @ {1} fps", rec.FramesWritten, rec.TargetFps)
-                    : "live run";
-                var recStyle = new GUIStyle(smallStyle)
-                {
-                    alignment = TextAnchor.MiddleRight,
-                    normal = { textColor = rec.IsRecording ? FailColor : MutedColor },
-                };
-                Shadowed(new Rect(Screen.width - clockWidth - pad, pad * 0.6f + 34f * s, clockWidth, 22f * s),
-                    recLine, recStyle);
-            }
 
             return height + 2f * s;
         }
@@ -1546,7 +1614,7 @@ namespace OniFramework
             }
         }
 
-        private void DrawEventLog(float s)
+        private void DrawEventLog(float s, float rightTop)
         {
             if (eventBuffer.Count == 0)
             {
@@ -1609,7 +1677,9 @@ namespace OniFramework
             }
 
             float height = used + 32f * s;
-            var rect = new Rect(14f * s, Screen.height - height - 14f * s, width, height);
+            var rect = DemoNarrator.EventLogTopRight
+                ? new Rect(Screen.width - width - 14f * s, rightTop, width, height)
+                : new Rect(14f * s, Screen.height - height - 14f * s, width, height);
             Fill(rect, PanelColor);
 
             Shadowed(new Rect(rect.x + 12f * s, rect.y + 5f * s, width - 24f * s, 20f * s),
@@ -1988,10 +2058,11 @@ namespace OniFramework
                         continue;
                     }
                     Vector3 cellBottomLeft = main.WorldToScreenPoint(Grid.CellToPos(cell));
-                    Outline(new Rect(cellBottomLeft.x,
+                    QueueOutline(new Rect(cellBottomLeft.x,
                         Screen.height - (cellBottomLeft.y + cellPx), cellPx, cellPx),
-                        outlinePass.Color, Mathf.Max(1.5f, 2f * s));
+                        Mathf.Max(1.5f, 2f * s));
                 }
+                FlushOutlines(outlinePass.Color);
             }
 
             foreach (DemoNarrator.Marker outlinePass in markerBuffer)
@@ -2016,11 +2087,12 @@ namespace OniFramework
                     // cell can be under ten pixels across and a single hairline disappears.
                     float thick = Mathf.Max(3f, 4f * s);
                     float pad = Mathf.Max(2f, 3f * s);
-                    Outline(new Rect(box.x - pad, box.y - pad,
+                    QueueOutline(new Rect(box.x - pad, box.y - pad,
                         box.width + pad * 2f, box.height + pad * 2f),
-                        outlinePass.Color, Mathf.Max(1.5f, 2f * s));
-                    Outline(box, outlinePass.Color, thick);
+                        Mathf.Max(1.5f, 2f * s));
+                    QueueOutline(box, thick);
                 }
+                FlushOutlines(outlinePass.Color);
             }
 
             // EMPHASISED LABELS CLAIM THEIR PLATE FIRST. `placedPlates` is first-come-first-served

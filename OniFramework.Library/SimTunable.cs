@@ -6,7 +6,7 @@ namespace OniFramework
 {
 	/// <summary>
 	/// One of the SimDLL's live-tunable numbers. Read and set through <see cref="SimTunables"/>.
-	/// 151 rows, generated from the SimDLL's own table.
+	/// 159 rows, generated from the SimDLL's own table.
 	/// </summary>
 	public enum SimTunable
 	{
@@ -463,5 +463,29 @@ namespace OniFramework
 		/// <summary>1 = a liquid cell handed over as a falling particle keeps the inflow it took this sweep (1).</summary>
 		/// <remarks>int; group Liquid; origin OURS.</remarks>
 		FlowKeepInflow = 150,
+		/// <summary>Sim seconds between chemistry cell passes; 0 = every substep (0.2).</summary>
+		/// <remarks>float; group Chemistry; origin OURS.</remarks>
+		ChemPeriodSeconds = 151,
+		/// <summary>An Interface reaction leaves at least this much of its cell-A element (kg) (0.1).</summary>
+		/// <remarks>float; group Chemistry; origin OURS.</remarks>
+		ChemInterfaceFloorKg = 152,
+		/// <summary>A cell's reaction extent under this (kg) is skipped for the pass (1e-5).</summary>
+		/// <remarks>float; group Chemistry; origin OURS.</remarks>
+		ChemMinExtentKg = 153,
+		/// <summary>1 = gravity points up: liquids and dense gases pool on ceilings, sand falls up (0).</summary>
+		/// <remarks>int; group Gravity; origin OURS.</remarks>
+		GravityInverted = 154,
+		/// <summary>1 = heat flows from cold cells to hot ones, up to ReverseHeatMaxDelta (0).</summary>
+		/// <remarks>int; group Heat; origin OURS.</remarks>
+		ReverseHeatFlow = 155,
+		/// <summary>K a reversed-conduction pair may be driven apart to; past it, heat flows forwards (50).</summary>
+		/// <remarks>float; group Heat; origin OURS.</remarks>
+		ReverseHeatMaxDelta = 156,
+		/// <summary>1 = heating past the boiling point freezes, chilling past the freezing point boils (0).</summary>
+		/// <remarks>int; group Phase; origin OURS.</remarks>
+		ReversePhaseChanges = 157,
+		/// <summary>1 = gas pressure above a free liquid surface pushes on the liquid (0).</summary>
+		/// <remarks>int; group Liquid; origin PHYS.</remarks>
+		HydroGasCoupling = 158,
 	}
 }

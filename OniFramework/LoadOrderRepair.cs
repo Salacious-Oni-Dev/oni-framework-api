@@ -22,15 +22,24 @@ namespace OniFramework
 			// First, before anything here can call into SimDLL and so make the game load its own.
 			SimDllDelivery.Run(harmony, mod.ContentPath);
 			// The sim-free half this assembly is built on (OniFramework.Library).
-			LibraryVersion.Require(1, 1, "OniFramework");
+			LibraryVersion.Require(1, 4, "OniFramework");
 			base.OnLoad(harmony);
 			// The framework decides which simulation library runs, so it says which one did.
 			BuildStamp.Install(harmony);
 			LoadOrderRepair.Check(harmony, mod);
 			// A vanilla fix for every emptier: one that spawns full starts emptying.
 			EmptierSpawnNudge.Install(harmony);
+			// The one sim call RocketInteriors needs (Mod 6): a rebuilt deck zone, cell by cell.
+			InteriorZone.SimZone = SimMessages.ModifyCellWorldZone;
 			// Does nothing unless the player has put a sim-tunables.json beside the framework.
 			SimTunablesConfig.Load(harmony, mod.ContentPath);
+			// The in-game Navigator's one pause-menu button.
+			Navigator.Install(harmony, mod.ContentPath);
+			// Does nothing unless --fw-navigator is on the command line .
+			NavigatorRig.Arm(harmony);
+			// Does nothing unless --record (or Mod 1's original --mod1-record) is on the command line:
+			// the run recorder, here so any mod's run can be filmed.
+			RunRecorder.Install();
 		}
 	}
 
@@ -84,8 +93,10 @@ namespace OniFramework
 
 				misplaced = found;
 				framework = self;
-				harmony.Patch(AccessTools.Method(typeof(Manager), nameof(Manager.Load)),
-					postfix: new HarmonyMethod(typeof(LoadOrderRepair), nameof(AfterLoad)));
+				// Declared in the patch table.
+				if (!PatchTable.Declare(harmony.Id, typeof(Manager), nameof(Manager.Load), null, PatchKind.Postfix,
+					typeof(LoadOrderRepair), nameof(AfterLoad)))
+					return;
 				FrameworkLog.Warn("load order: " + Titles(found, ", ") + " depend on OniFramework but " +
 					"are listed above it; the order is repaired and the game restarts after mods load");
 			}
@@ -221,8 +232,8 @@ namespace OniFramework
 			reportText = "OniFramework found mods that depend on it listed above it in the mod list, " +
 				"so they could not load. It moved itself above them and restarted the game once:\n\n    " +
 				list + "\n\nThey are loaded now. Keep OniFramework above any mod that uses it.";
-			harmony.Patch(AccessTools.Method(typeof(Manager), nameof(Manager.Report)),
-				postfix: new HarmonyMethod(typeof(LoadOrderRepair), nameof(AfterReport)));
+			PatchTable.Declare(harmony.Id, typeof(Manager), nameof(Manager.Report), null, PatchKind.Postfix,
+				typeof(LoadOrderRepair), nameof(AfterReport));
 		}
 
 		private static void AfterReport(UnityEngine.GameObject parent)

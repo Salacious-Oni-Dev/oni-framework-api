@@ -51,8 +51,9 @@ namespace OniFramework
 		// DissolvedCargo.Lanes). Null while this carrier holds no payload. Not serialized itself.
 		private float[] payload;
 
-		// What payload is saved as: one name and one amount per payload this carrier holds. Null
-		// unless it holds one. Written by OnSerializing, read back by OnDeserialized.
+		// What payload is saved as: one lane KEY and one amount per payload lane this carrier holds
+		// (the bare name of an arity-1 payload, "name#c" per component of a wider one; framework
+		// 0.111). Null unless it holds one. Written by OnSerializing, read back by OnDeserialized.
 		[Serialize] private string[] payloadNames;
 		[Serialize] private float[] payloadKg;
 

@@ -126,19 +126,19 @@ namespace OniFramework
 			{
 				return;
 			}
-			MethodInfo sim200ms = AccessTools.Method(
-				typeof(StructureTemperatureComponents), "Sim200ms", new Type[] { typeof(float) });
-			if (sim200ms == null)
+			globalEmissivity = emissivity;
+			SetEnvironmentTemperature(environmentKelvin);
+			// Declared in the patch table.
+			// Declare resolves and patches in one call, so the missing-target throw now follows
+			// the two settings above instead of preceding them.
+			if (!PatchTable.Declare(harmony.Id, typeof(StructureTemperatureComponents), "Sim200ms",
+				new Type[] { typeof(float) }, PatchKind.Postfix, typeof(Radiation), "Sim200msPostfix"))
 			{
 				throw new InvalidOperationException(
 					"Radiation.Install could not find StructureTemperatureComponents.Sim200ms(float). "
 					+ "Without it no building would ever be given an emissivity and the exhaust "
 					+ "bounce would have no outlet, so this throws rather than degrading.");
 			}
-			globalEmissivity = emissivity;
-			SetEnvironmentTemperature(environmentKelvin);
-			harmony.Patch(sim200ms, null, new HarmonyMethod(
-				AccessTools.Method(typeof(Radiation), "Sim200msPostfix")));
 			installed = true;
 		}
 

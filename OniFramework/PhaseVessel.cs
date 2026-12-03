@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -54,18 +55,69 @@ namespace OniFramework
 	public sealed class PhaseVessel
 	{
 		/// <summary>
-		/// Stationeers' own 10 %-per-tick shape (it converts 10% of the computed quantity per
-		/// tick) -- a gradual conversion, not an instant flash.
+		/// Stationeers' own rate, read from <c>Mole.ChangeState</c>: ratio 0.1 of the affordable
+		/// amount per 500 ms tick (<c>GameManager.DefaultTickSpeedMs</c>), i.e. 0.2 per second.
+		/// Was 0.1 (half Stationeers' rate) before this release. The simulation library shipped
+		/// with this release does not yet compound the rate to the caller's step itself; a later
+		/// release does.
 		/// </summary>
-		public const float PhaseChangeRatePerSecond = 0.1f;
+		public const float PhaseChangeRatePerSecond = 0.2f;
 
 		/// <summary>
-		/// "Don't leave physically meaningless dust behind": the same role as Stationeers'
-		/// <c>MINIMUM_WORLD_VALID_TOTAL_MOLES</c>, in kg. A first practical floor, not a
-		/// physically derived constant -- the same category of choice as <c>gas_mixture.h</c>'s
-		/// own <c>kMinTransferMass</c>.
+		/// Stationeers' small-amount bound, <c>Mole.LowStateChangeQuantityBound</c>:
+		/// when what the energy pays for is under this many moles, the tick ratio is 0.5
+		/// (<c>StateChangeGas</c>/<c>StateChangeLiquid</c>). Turned into the kg the
+		/// step takes by <see cref="PhaseLowBoundKg"/>. Replaces the 10 g remainder floor.
 		/// </summary>
+		public const float PhaseChangeLowBoundMoles = 0.1f;
+
+		/// <summary>
+		/// No longer read by anything: the 10 g "convert it all" remainder floor that Stationeers'
+		/// small-amount rule replaces. Kept so a consumer that names it still compiles; pass
+		/// <see cref="PhaseLowBoundKg"/> instead. The simulation library shipped with this release
+		/// does not yet apply the small-amount rule itself; a later release does.
+		/// </summary>
+		[Obsolete("The remainder floor is gone; use PhaseLowBoundKg(element, PhaseChangeLowBoundMoles).")]
 		public const float PhaseChangeMinRemainderKg = 0.01f;
+
+		/// <summary>
+		/// <paramref name="moles"/> of <paramref name="element"/>'s molecule in kg, the
+		/// <c>lowBoundKg</c> <see cref="GasMixtureFacade.ComputePhaseChangeStep"/> takes. The
+		/// molecular mass is the registry's corrected one
+		/// (<see cref="MaterialPropertyRegistry.TryGetMolecularMassGPerMol"/>; Klei's raw
+		/// <c>molarMass</c> is atomic for Cl2, O2 and H2), looked up on the element and then up
+		/// its high-temperature transitions to the gas, falling back to the raw field.
+		/// </summary>
+		public static float PhaseLowBoundKg(Element element, float moles)
+		{
+			Element e = element;
+			for (int i = 0; i < 3 && e != null; i++)
+			{
+				if (MaterialPropertyRegistry.TryGetMolecularMassGPerMol(e.id, out float m))
+				{
+					return moles * m / GramsPerKilogram;
+				}
+				e = e.highTempTransition;
+			}
+			return element != null ? moles * element.molarMass / GramsPerKilogram : 0f;
+		}
+
+		/// <summary>
+		/// The fraction Stationeers' ticks at <paramref name="ratePerSecond"/> convert over
+		/// <paramref name="tickSeconds"/>: <c>1 - (1 - rate * 0.5 s)^(dt / 0.5 s)</c>, the same
+		/// compounding a later release of the SimDLL's <c>ComputePhaseChangeStep</c> applies (the
+		/// simulation library shipped with this release does not yet). For managed caps that
+		/// scale by the rate outside the step.
+		/// </summary>
+		public static float StationeersTickFraction(float ratePerSecond, float tickSeconds)
+		{
+			float tickRatio = Mathf.Clamp01(ratePerSecond * 0.5f);
+			if (tickRatio >= 1f)
+			{
+				return 1f;
+			}
+			return 1f - Mathf.Pow(1f - tickRatio, Mathf.Max(tickSeconds, 0f) / 0.5f);
+		}
 
 		/// <summary>
 		/// <c>Element.specificHeatCapacity</c> is Klei's raw J/(g K) (Water = 4.179), so a heat
@@ -367,7 +419,7 @@ namespace OniFramework
 
 				GasMixtureFacade.ComputePhaseChangeStep(massKg, temperatureK, thresholdK,
 					latentHeatJPerKg, element.specificHeatCapacity * GramsPerKilogram, dtSeconds,
-					PhaseChangeRatePerSecond, PhaseChangeMinRemainderKg,
+					PhaseChangeRatePerSecond, PhaseLowBoundKg(element, PhaseChangeLowBoundMoles),
 					out float convertedMassKg, out float _);
 				if (convertedMassKg <= 0f)
 				{
@@ -452,7 +504,13 @@ namespace OniFramework
 			{
 				Element candidate = element.lowTempTransition;
 				PhaseTransitionKind candidateKind = ClassifyTransition(element, candidate);
-				if (candidateKind != PhaseTransitionKind.None)
+				// No condensation below the species' MinLiquidPressure, however cold: Stationeers'
+				// Mole.ChangeState gas case. Without it the clamped curve falls back to the freezing
+				// point there, and a vessel at 400 kPa and 210 K would make liquid CO2.
+				if (candidateKind != PhaseTransitionKind.None
+					&& !(candidateKind == PhaseTransitionKind.Vaporization && element.IsGas
+						&& MaterialPropertyRegistry.TryGetMinLiquidPressurePa(element.id, out float floorPa)
+						&& vaporPressurePa < floorPa))
 				{
 					float candidateThresholdK = TransitionThresholdK(candidateKind, element, vaporPressurePa, rising: false);
 					if (temperatureK < candidateThresholdK)

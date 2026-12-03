@@ -90,7 +90,7 @@ namespace OniFramework
 
 		/// <summary>
 		/// Never skip, but check every decision against the bytes the pass really wrote, and count
-		/// the ones that were wrong. Costs a per-cell compare on the worker strips, so it is a
+		/// the ones that were wrong. Costs a per-cell compare of each dispatched rectangle, so it is a
 		/// verification mode and not something to leave on.
 		/// </summary>
 		public static bool Verify;
@@ -166,9 +166,14 @@ namespace OniFramework
 			}
 		}
 
-		private const string Id = "OniFramework.OverlayTextureCache";
-
-		/// <summary>The four callbacks this cache is allowed to skip, by method name.</summary>
+		/// <summary>
+		/// The four callbacks this cache is allowed to skip, by member name. Since game build
+		/// 761015 each is a static <c>WorkItem.Callback</c> FIELD holding a lambda, so the
+		/// delegate the dispatcher receives carries a compiler-generated method name
+		/// (<c>&lt;.cctor&gt;b__..</c>) and a name comparison never matches; before 761015 each was
+		/// a method of that name. <see cref="ResolveCallback"/> turns either shape into the
+		/// <see cref="MethodInfo"/> the dispatched delegate is compared against.
+		/// </summary>
 		private const string DigCallback = "UpdateSolidDigAmount";
 		private const string FogCallback = "UpdateFogOfWar";
 		private const string MassCallback = "UpdateSolidLiquidGasMass";
@@ -191,6 +196,13 @@ namespace OniFramework
 		private sealed class Pass
 		{
 			public string name;
+
+			/// <summary>
+			/// The method the dispatched delegate must carry for this pass, resolved once by
+			/// <see cref="Install"/> through <see cref="ResolveCallback"/>. Null until then, and a
+			/// null never matches a dispatch.
+			/// </summary>
+			public MethodInfo method;
 
 			/// <summary>
 			/// True for the two mass passes. Their epoch is moved by the per-frame digest sweep
@@ -230,7 +242,6 @@ namespace OniFramework
 		private static readonly Pass mass = new Pass { name = MassCallback, digest = true };
 		private static readonly Pass massLight = new Pass { name = MassLightCallback, digest = true };
 
-		private static Harmony harmony;
 		private static bool installed;
 		private static bool verifyInstalled;
 		private static long skipped;
@@ -264,8 +275,8 @@ namespace OniFramework
 		private static long digestCells;
 		private static long digestTicks;
 
-		/// <summary>The pass currently dispatched, for the verify postfix. Game thread publishes,
-		/// worker strips read; <c>UpdateTextureThreaded</c> blocks, so only one is ever live.</summary>
+		/// <summary>The pass dispatched in verify mode, for the compare in <see cref="DispatchPostfix"/>.
+		/// Both sides run on the game thread; <c>UpdateTextureThreaded</c> blocks, so only one is ever live.</summary>
 		private static volatile Pass inFlight;
 
 		/// <summary>The pass that just ran, for the postfix that refreshes its shadow.</summary>
@@ -283,28 +294,65 @@ namespace OniFramework
 				return;
 
 			installed = true;
-			harmony = new Harmony(Id);
+			string owner = PatchTable.OwnerOf(typeof(OverlayTextureCache).Assembly);
 
 			try
 			{
-				Patch(typeof(PropertyTextures), "UpdateTextureThreaded", null, "DispatchPrefix", "DispatchPostfix");
+				// Resolved before any patch is applied: a callback that cannot be identified means
+				// the dispatch prefix could never recognise its pass, which is a cache that installs,
+				// reports itself installed and does nothing. It did exactly that from 761015 on,
+				// when the four callbacks became delegate fields and the name match stopped hitting.
+				dig.method = ResolveCallback(DigCallback);
+				fog.method = ResolveCallback(FogCallback);
+				mass.method = ResolveCallback(MassCallback);
+				massLight.method = ResolveCallback(MassLightCallback);
+
+				// Declared in the patch table.
+				// DispatchPrefix carries [HarmonyPriority(Priority.Low)]; Declare keeps an attribute
+				// priority, and passing it here as well puts it in the record asmdiff reads.
+				// Args stay null on these two (C32 #15): the last parameter is PropertyTextures.WorkItem.Callback,
+				// a private nested delegate that only reflection can name, which would make the row DYNAMIC to
+				// asmdiff again. The method has one overload, and Declare resolves the declared member first.
+				Required(PatchTable.Declare(owner, typeof(PropertyTextures), "UpdateTextureThreaded", null,
+					PatchKind.Prefix, typeof(OverlayTextureCache), "DispatchPrefix", priority: Priority.Low),
+					"PropertyTextures.UpdateTextureThreaded");
+				Required(PatchTable.Declare(owner, typeof(PropertyTextures), "UpdateTextureThreaded", null,
+					PatchKind.Postfix, typeof(OverlayTextureCache), "DispatchPostfix"),
+					"PropertyTextures.UpdateTextureThreaded");
 
 				// --- inputs of UpdateSolidDigAmount: Grid.Solid, Grid.Damage, backwall ---
-				Patch(typeof(Grid), "UpdateBuildMask", null, null, "DirtyBuildMask");
-				Patch(typeof(WorldDamage), "ApplyDamage", new[]
+				Required(PatchTable.Declare(owner, typeof(Grid), "UpdateBuildMask",
+					new[] { typeof(int), typeof(Grid.BuildFlags), typeof(bool) },
+					PatchKind.Postfix, typeof(OverlayTextureCache), "DirtyBuildMask"),
+					"Grid.UpdateBuildMask");
+				Required(PatchTable.Declare(owner, typeof(WorldDamage), "ApplyDamage", new[]
 				{
 					typeof(int), typeof(float), typeof(int), typeof(WorldDamage.DamageType),
 					typeof(string), typeof(string)
-				}, null, "DirtyDamage");
-				Patch(typeof(SimMessages), "SetBackwallData", null, null, "DirtyBackwallData");
-				Patch(typeof(SimMessages), "Dig", null, null, "DirtyDug");
+				}, PatchKind.Postfix, typeof(OverlayTextureCache), "DirtyDamage"),
+					"WorldDamage.ApplyDamage");
+				Required(PatchTable.Declare(owner, typeof(SimMessages), "SetBackwallData",
+					new[] { typeof(int), typeof(ushort), typeof(float), typeof(float) },
+					PatchKind.Postfix, typeof(OverlayTextureCache), "DirtyBackwallData"),
+					"SimMessages.SetBackwallData");
+				Required(PatchTable.Declare(owner, typeof(SimMessages), "Dig",
+					new[] { typeof(int), typeof(int), typeof(bool), typeof(bool) },
+					PatchKind.Postfix, typeof(OverlayTextureCache), "DirtyDug"),
+					"SimMessages.Dig");
 
 				// --- input of UpdateFogOfWar: Grid.Visible ---
-				Patch(typeof(Grid), "Reveal", null, null, "DirtyFog");
+				Required(PatchTable.Declare(owner, typeof(Grid), "Reveal",
+					new[] { typeof(int), typeof(byte), typeof(bool) },
+					PatchKind.Postfix, typeof(OverlayTextureCache), "DirtyFog"),
+					"Grid.Reveal");
 
 				// --- anything that rebuilds the world or the textures dirties both ---
-				Patch(typeof(Grid), "InitializeCells", null, null, "DirtyAll");
-				Patch(typeof(PropertyTextures), "OnReset", null, null, "ResetAll");
+				Required(PatchTable.Declare(owner, typeof(Grid), "InitializeCells", Type.EmptyTypes,
+					PatchKind.Postfix, typeof(OverlayTextureCache), "DirtyAll"),
+					"Grid.InitializeCells");
+				Required(PatchTable.Declare(owner, typeof(PropertyTextures), "OnReset", new[] { typeof(object) },
+					PatchKind.Postfix, typeof(OverlayTextureCache), "ResetAll"),
+					"PropertyTextures.OnReset");
 
 				FrameworkLog.Info("OverlayTextureCache installed (disabled; set Enabled to use it)");
 			}
@@ -318,27 +366,43 @@ namespace OniFramework
 			}
 		}
 
-		private static void Patch(Type type, string method, Type[] signature, string prefix, string postfix)
+		/// <summary>
+		/// The method a dispatched delegate carries for the callback called <paramref name="name"/>.
+		/// Game builds from 761015 hold the callback in a static <c>WorkItem.Callback</c> field
+		/// (<c>PropertyTextures</c> declares <c>private static WorkItem.Callback UpdateFogOfWar =
+		/// delegate(...)</c>), whose value is created once by the static constructor, so its
+		/// <see cref="Delegate.Method"/> is the method every dispatch of that pass carries. Older
+		/// builds had a five-argument method of that name, passed as a method group. Reading the
+		/// field runs <c>PropertyTextures</c>' static constructor, which assigns only
+		/// <c>FogOfWarScale</c> and the callback delegates. Throws when neither shape is there, so
+		/// the caller switches the cache off instead of installing one that never matches.
+		/// </summary>
+		private static MethodInfo ResolveCallback(string name)
 		{
-			MethodInfo target = signature == null
-				? AccessTools.Method(type, method)
-				: AccessTools.Method(type, method, signature);
+			FieldInfo field = AccessTools.Field(typeof(PropertyTextures), name);
+			if (field != null && field.IsStatic && typeof(Delegate).IsAssignableFrom(field.FieldType))
+			{
+				Delegate callback = field.GetValue(null) as Delegate;
+				if (callback != null && callback.Method != null)
+					return callback.Method;
 
-			if (target == null)
-				throw new MissingMethodException(type.Name, method);
+				throw new MissingMethodException("OverlayTextureCache: PropertyTextures." + name + " holds no delegate");
+			}
 
-			harmony.Patch(target,
-				prefix == null ? null : new HarmonyMethod(Self(prefix)),
-				postfix == null ? null : new HarmonyMethod(Self(postfix)));
+			MethodInfo method = AccessTools.Method(typeof(PropertyTextures), name,
+				new[] { typeof(TextureRegion), typeof(int), typeof(int), typeof(int), typeof(int) });
+			if (method != null)
+				return method;
+
+			throw new MissingMethodException("OverlayTextureCache: PropertyTextures." + name + " is neither a callback field nor a method");
 		}
 
-		private static MethodInfo Self(string name)
+		/// <summary>Turns a record that did not apply (Declare logged it MISSING) into the throw
+		/// that makes the caller's catch switch the whole feature off.</summary>
+		private static void Required(bool declared, string target)
 		{
-			MethodInfo m = typeof(OverlayTextureCache).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic);
-			if (m == null)
-				throw new MissingMethodException("OverlayTextureCache", name);
-
-			return m;
+			if (!declared)
+				throw new MissingMethodException("OverlayTextureCache: " + target + " was not patched");
 		}
 
 		// ------------------------------------------------------------------ dirty hooks
@@ -508,14 +572,15 @@ namespace OniFramework
 				if (cb == null || cb.Method == null)
 					return true;
 
-				string name = cb.Method.Name;
-				if (name == DigCallback)
+				// By method identity, not name: see ResolveCallback for why the name stopped working.
+				MethodInfo method = cb.Method;
+				if (method == dig.method)
 					p = dig;
-				else if (name == FogCallback)
+				else if (method == fog.method)
 					p = fog;
-				else if (name == MassCallback)
+				else if (method == mass.method)
 					p = mass;
-				else if (name == MassLightCallback)
+				else if (method == massLight.method)
 					p = massLight;
 				else
 					return true;
@@ -631,11 +696,29 @@ namespace OniFramework
 			Pass p = lastRun;
 			lastRun = null;
 
+			Pass verified = inFlight;
+			inFlight = null;
+
 			if (p == null || p.shadow == null || p.bpp != texture_region.bytesPerPixel)
 				return;
 
 			try
 			{
+				// Verify mode: compare what the pass wrote against the shadow BEFORE the shadow is
+				// refreshed from it. UpdateTextureThreaded blocks in GlobalJobManager.Run until every
+				// strip is written, so the whole rectangle is final here; this replaces the per-strip
+				// postfix on the four callbacks, which from 761015 are lambdas in delegate fields
+				// and have no member name to declare a patch on.
+				if (verified == p && p.claimedClean)
+				{
+					long wrong = RefillMismatch(p, texture_region, x0, y0, x1, y1);
+					if (wrong > 0L)
+					{
+						p.falseClean += wrong;
+						falseClean += wrong;
+					}
+				}
+
 				if (Copy(p, texture_region, x0, y0, x1, y1, toShadow: true))
 					p.shadowValid = true;
 			}
@@ -1027,116 +1110,24 @@ namespace OniFramework
 		}
 
 		/// <summary>
-		/// One 16-row strip, on a worker thread. Compares what the pass wrote against what the
-		/// render texture already held; if the detector claimed the pass was clean and a byte
-		/// differs, the detector was wrong and that is the only number worth reporting.
-		///
-		/// Wired by <see cref="InstallVerify"/> rather than by <see cref="Install"/>, because a
-		/// per-cell compare on every strip is not something to leave patched in.
-		/// </summary>
-		private static void VerifyStripPostfix(TextureRegion region, int x0, int y0, int x1, int y1)
-		{
-			Pass p = inFlight;
-			if (p == null)
-				return;
-
-			try
-			{
-				byte[] shadow = p.shadow;
-				int bpp = p.bpp;
-				NativeArray<byte> bytes = region.bytes;
-				int pageWidth = region.pageWidth;
-				int rx = region.x;
-				int ry = region.y;
-				int gridWidth = Grid.WidthInCells;
-				int limit = bytes.Length;
-				long wrong = 0L;
-
-				for (int y = y0; y <= y1; y++)
-				{
-					int rowBase = ((y - ry) * pageWidth - rx) * bpp;
-					int cellBase = y * gridWidth;
-
-					for (int x = x0; x <= x1; x++)
-					{
-						int idx = rowBase + x * bpp;
-						if (idx < 0 || idx + bpp > limit)
-							continue;
-
-						int cell = cellBase + x;
-						if (cell < 0 || (cell + 1) * bpp > shadow.Length)
-							continue;
-
-						int shadowIdx = cell * bpp;
-						for (int b = 0; b < bpp; b++)
-						{
-							byte v = bytes[idx + b];
-							if (shadow[shadowIdx + b] != v)
-							{
-								shadow[shadowIdx + b] = v;
-								if (p.claimedClean)
-									wrong++;
-							}
-						}
-					}
-				}
-
-				if (wrong != 0L)
-				{
-					System.Threading.Interlocked.Add(ref p.falseClean, wrong);
-					System.Threading.Interlocked.Add(ref falseClean, wrong);
-				}
-			}
-			catch
-			{
-			}
-		}
-
-		/// <summary>
-		/// Adds the per-strip comparison. Separate from <see cref="Install"/> so that verification
-		/// is opt-in at the patch level and costs literally nothing when it is not wanted.
+		/// Arms verification. Kept for its callers (<c>DebugInspectorServer</c>); it no longer
+		/// patches anything. The compare used to be a postfix on each of the four callbacks, run
+		/// per 16-row strip on the worker threads; from game build 761015 those callbacks are
+		/// lambdas held in static delegate fields, so there was no member left to declare the
+		/// postfix on and all four declares failed. The compare now runs in
+		/// <see cref="DispatchPostfix"/>, over the whole rectangle once the blocking dispatch has
+		/// returned, and costs nothing while <see cref="Verify"/> is false.
 		/// </summary>
 		public static void InstallVerify()
 		{
 			if (!installed)
 				return;
 
-			// Patching twice would run the comparison twice per strip and double every count,
-			// which is exactly the kind of quiet arithmetic error a verification mode must not
-			// have.
-			if (verifyInstalled)
+			Verify = true;
+			if (!verifyInstalled)
 			{
-				Verify = true;
-				return;
-			}
-
-			try
-			{
-				Type[] sig =
-				{
-					typeof(TextureRegion), typeof(int), typeof(int), typeof(int), typeof(int)
-				};
-
-				HarmonyMethod post = new HarmonyMethod(Self("VerifyStripPostfix"));
-
-				harmony.Patch(AccessTools.Method(typeof(PropertyTextures), DigCallback, sig), null, post);
-				harmony.Patch(AccessTools.Method(typeof(PropertyTextures), FogCallback, sig), null, post);
-
-				// UpdateSolidLiquidGasMass is overloaded -- the five-argument entry point forwards
-				// to a six-argument body carrying the impermeable flag -- so the signature is what
-				// picks it, and the five-argument one is the one the dispatcher holds a delegate
-				// to and therefore the one the strips actually enter through.
-				harmony.Patch(AccessTools.Method(typeof(PropertyTextures), MassCallback, sig), null, post);
-				harmony.Patch(AccessTools.Method(typeof(PropertyTextures), MassLightCallback, sig), null, post);
-
 				verifyInstalled = true;
-				Verify = true;
 				FrameworkLog.Info("OverlayTextureCache verification armed; passes will NOT be skipped");
-			}
-			catch (Exception e)
-			{
-				Verify = false;
-				FrameworkLog.Warn("OverlayTextureCache verification could not be armed: " + e.Message);
 			}
 		}
 

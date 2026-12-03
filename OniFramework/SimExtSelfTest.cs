@@ -1100,16 +1100,28 @@ namespace OniFramework
 			// its mixture slots, applied once in the drain like kInjectGasSpecies. Both are new
 			// things the simulation can be asked to do. Hence 34/9 and 21/4/9/9.
 			//
+			// kSetDeterministicCadence (ONI\) and kSetVanillaLock (ONI]) are
+			// immediate Checkpoints: multiplayer plumbing, nothing a mod asks for. Hence 34/11 and 21/4/9/11.
+			//
+			// kSetChemReaction (ONI^) is an immediate Parameter: one row of the
+			// reaction table, immediate because its result is the only place a refused row (an
+			// unbalanced one above all) can be acted on. A new thing the simulation can be asked to
+			// do (Chemistry.RegisterReaction). Hence 34/12 and 22/4/9/11.
+			//
+			// kSetSoluteLane (ONI_) is an immediate Parameter for the same reason: one
+			// lane of chem.solute_mass bound to a species (Chemistry.RegisterSoluteLane). Hence
+			// 34/13 and 23/4/9/11.
+			//
 			// So: when one of these fails, look at WHICH class moved and why before editing the
 			// number. A new Parameter or Operation is a new thing the simulation can be asked to
 			// do and belongs in the API docs; a new Store or Checkpoint is plumbing. Editing the
 			// count without that reading turns the assertion into a mirror.
-			check(queued == 34 && immediate == 9,
-				"34 queued / 9 immediate (" + queued + " / " + immediate + ") -- delivery is the "
+			check(queued == 34 && immediate == 13,
+				"34 queued / 13 immediate (" + queued + " / " + immediate + ") -- delivery is the "
 				+ "one field a caller's code SHAPE depends on, so a change here is a change to "
 				+ "every consumer");
-			check(parameters == 21 && operations == 4 && stores == 9 && checkpoints == 9,
-				"21 parameter / 4 operation / 9 store / 9 checkpoint (" + parameters + " / "
+			check(parameters == 23 && operations == 4 && stores == 9 && checkpoints == 11,
+				"23 parameter / 4 operation / 9 store / 11 checkpoint (" + parameters + " / "
 				+ operations + " / " + stores + " / " + checkpoints + ") -- "
 				+ (parameters + operations) + " of the " + messages.Length + " ids are extension "
 				+ "points and the other " + (stores + checkpoints) + " are not");

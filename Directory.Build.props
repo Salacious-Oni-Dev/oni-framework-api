@@ -20,6 +20,16 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
+  <!-- Compile against the game's own corlib. From game build 761015 the game's API uses Span
+       (for example a ReadOnlySpan<char> overload of Hash.SDBMLower) bound to the game's mscorlib,
+       and the net48 reference mscorlib has no Span. UnityEngine also binds Object and ValueType
+       through netstandard 2.1, hence the explicit reference. -->
+  <PropertyGroup Condition="Exists('$(ModLibDir)mscorlib.dll')">
+    <FrameworkPathOverride>$(ModLibDir)</FrameworkPathOverride>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('$(ModLibDir)netstandard.dll')">
+    <Reference Include="netstandard"><HintPath>$(ModLibDir)netstandard.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
   <!-- Game and Unity assemblies: reference only, never redistributed. -->
   <ItemGroup>
     <Reference Include="0Harmony"><HintPath>$(ModLibDir)0Harmony.dll</HintPath></Reference>
@@ -40,9 +50,13 @@
     <Reference Include="Unity.TextMeshPro"><HintPath>$(ModLibDir)Unity.TextMeshPro.dll</HintPath></Reference>
     <Reference Include="UnityEngine.UI"><HintPath>$(ModLibDir)UnityEngine.UI.dll</HintPath></Reference>
     <Reference Include="UnityEngine.UIModule"><HintPath>$(ModLibDir)UnityEngine.UIModule.dll</HintPath></Reference>
+    <!-- The run recorder: ScreenCapture lives in its own module, and Texture2D.EncodeToJPG is an
+         extension in UnityEngine.ImageConversionModule. -->
+    <Reference Include="UnityEngine.ScreenCaptureModule"><HintPath>$(ModLibDir)UnityEngine.ScreenCaptureModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(ModLibDir)UnityEngine.ImageConversionModule.dll</HintPath></Reference>
   </ItemGroup>
   <ItemGroup>
-    <Reference Update="0Harmony;Assembly-CSharp;Assembly-CSharp-firstpass;UnityEngine;UnityEngine.CoreModule;UnityEngine.ParticleSystemModule;UnityEngine.AssetBundleModule;UnityEngine.IMGUIModule;UnityEngine.TextRenderingModule;UnityEngine.InputLegacyModule;Unity.TextMeshPro;UnityEngine.UI;UnityEngine.UIModule">
+    <Reference Update="0Harmony;Assembly-CSharp;Assembly-CSharp-firstpass;UnityEngine;UnityEngine.CoreModule;UnityEngine.ParticleSystemModule;UnityEngine.AssetBundleModule;UnityEngine.IMGUIModule;UnityEngine.TextRenderingModule;UnityEngine.InputLegacyModule;Unity.TextMeshPro;UnityEngine.UI;UnityEngine.UIModule;UnityEngine.ScreenCaptureModule;UnityEngine.ImageConversionModule">
       <Private>false</Private>
     </Reference>
   </ItemGroup>
